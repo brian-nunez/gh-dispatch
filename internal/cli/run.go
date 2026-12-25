@@ -1,0 +1,402 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/brian-nunez/gh-dispatch/internal/config"
+	"github.com/brian-nunez/gh-dispatch/internal/engine"
+	"github.com/brian-nunez/gh-dispatch/internal/github"
+	"github.com/brian-nunez/gh-dispatch/internal/harness"
+	"github.com/brian-nunez/gh-dispatch/internal/service"
+	"github.com/brian-nunez/gh-dispatch/internal/state"
+)
+
+const (
+	defaultSimNumber    = 42
+	defaultHistoryLimit = 20
+	maxStatusRunSample  = 200
+)
+
+func (a *App) buildEngine() (*engine.Engine, *state.Store, error) {
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if valErr := cfg.Validate(a.ConfigDir); valErr != nil {
+		return nil, nil, fmt.Errorf("validate config: %w", valErr)
+	}
+
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return nil, nil, fmt.Errorf("open state store: %w", err)
+	}
+
+	var tokens github.TokenProvider
+	if cfg.GitHub.Auth == "env" {
+		tokens = github.EnvTokenProvider{EnvVar: cfg.GitHub.TokenEnv}
+	} else {
+		tokens = &github.GHCLITokenProvider{}
+	}
+
+	client := github.NewClient(cfg.GitHub.APIBaseURL, tokens)
+
+	logOut := a.Err
+	if !a.JSON {
+		logOut = a.Out
+	}
+
+	eng := engine.New(a.ConfigDir, cfg, client, store, harness.NewDispatcher(), logOut)
+
+	return eng, store, nil
+}
+
+func (a *App) cmdWatch(args []string) error {
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dryRun := fs.Bool("dry-run", false, "Log matched commands without spawning harnesses")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse watch flags: %w", err)
+	}
+
+	eng, _, err := a.buildEngine()
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if watchErr := eng.Watch(ctx, *dryRun); watchErr != nil {
+		return fmt.Errorf("watch loop: %w", watchErr)
+	}
+
+	return nil
+}
+
+func (a *App) cmdPoll(args []string) error {
+	fs := flag.NewFlagSet("poll", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dryRun := fs.Bool("dry-run", false, "Log matched commands without spawning harnesses")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse poll flags: %w", err)
+	}
+
+	eng, _, err := a.buildEngine()
+	if err != nil {
+		return err
+	}
+
+	recs, err := eng.PollOnce(context.Background(), *dryRun, true)
+	if err != nil {
+		return fmt.Errorf("poll once: %w", err)
+	}
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{"ok": true, "dispatched": recs})
+	}
+
+	if len(recs) == 0 {
+		a.println("Poll complete: 0 new matching events.")
+	}
+
+	return nil
+}
+
+func (a *App) cmdTest(args []string) error {
+	ev, live, err := parseTestEventFlags(a.Err, args)
+	if err != nil {
+		return err
+	}
+
+	eng, store, err := a.buildEngine()
+	if err != nil {
+		return err
+	}
+
+	recs := eng.DispatchEvent(context.Background(), ev, !live)
+
+	if saveErr := store.Save(); saveErr != nil {
+		return fmt.Errorf("save state after test: %w", saveErr)
+	}
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{
+			"ok":      true,
+			"live":    live,
+			"event":   ev,
+			"matched": len(recs),
+			"runs":    recs,
+		})
+	}
+
+	if len(recs) == 0 {
+		a.printf("No rules matched %s on %s.\n", ev.Type, ev.Repo)
+	}
+
+	return nil
+}
+
+func parseTestEventFlags(
+	errOut interface{ Write([]byte) (int, error) },
+	args []string,
+) (github.Event, bool, error) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+
+	repo := fs.String("repo", "", "Simulated repo slug (owner/repo)")
+	eventType := fs.String("event", "pull_request.opened", "Simulated event type")
+	number := fs.Int("number", defaultSimNumber, "Simulated PR/issue/run number")
+	author := fs.String("author", "octocat", "Simulated actor login")
+	headRef := fs.String("head-ref", "feat/example", "Simulated head branch")
+	baseRef := fs.String("base-branch", "main", "Simulated base branch")
+	conclusion := fs.String("conclusion", "", "Simulated conclusion (e.g. failure)")
+	draft := fs.Bool("draft", false, "Mark simulated event as draft")
+	bot := fs.Bool("bot", false, "Mark simulated event as authored by a bot")
+	live := fs.Bool("live", false, "Actually spawn matching harnesses (default is dry-run)")
+
+	var labels stringSlice
+	fs.Var(&labels, "label", "Repeatable label")
+
+	if err := fs.Parse(args); err != nil {
+		return github.Event{}, false, fmt.Errorf("parse test flags: %w", err)
+	}
+
+	if *repo == "" {
+		return github.Event{}, false, fmt.Errorf("%w: --repo <owner/repo> is required", ErrUsage)
+	}
+
+	cat, action, _ := strings.Cut(*eventType, ".")
+
+	return github.Event{
+		ID:         fmt.Sprintf("sim:%d", time.Now().UnixNano()),
+		Repo:       *repo,
+		RawType:    "",
+		Category:   cat,
+		Action:     action,
+		Type:       *eventType,
+		CreatedAt:  time.Now(),
+		Author:     *author,
+		IsBot:      *bot,
+		IsDraft:    *draft,
+		Number:     *number,
+		Title:      fmt.Sprintf("Simulated %s #%d", *eventType, *number),
+		URL:        fmt.Sprintf("https://github.com/%s/pull/%d", *repo, *number),
+		HeadRef:    *headRef,
+		BaseRef:    *baseRef,
+		HeadSHA:    "0000000",
+		Labels:     labels,
+		Conclusion: *conclusion,
+		Payload:    nil,
+	}, *live, nil
+}
+
+func (a *App) cmdStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse status flags: %w", err)
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+
+	svcStatus, inspectErr := service.Inspect(context.Background())
+	if inspectErr != nil {
+		svcStatus.Detail = inspectErr.Error()
+	}
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{
+			jsonKeyConfigDir: a.ConfigDir,
+			"config_path":    config.Path(a.ConfigDir),
+			"state_dir":      cfg.EffectiveStateDir(),
+			"repos":          len(cfg.Repos),
+			"harnesses":      len(cfg.Harnesses),
+			"rules":          len(cfg.Rules),
+			"last_poll_at":   store.LastPoll(),
+			"recent_runs":    len(store.RecentRuns(maxStatusRunSample)),
+			"service":        svcStatus,
+		})
+	}
+
+	a.printf("Config:    %s\n", config.Path(a.ConfigDir))
+	a.printf("State:     %s\n", cfg.EffectiveStateDir())
+	a.printf(
+		"Summary:   %d repos, %d harnesses, %d rules\n",
+		len(cfg.Repos),
+		len(cfg.Harnesses),
+		len(cfg.Rules),
+	)
+
+	if !store.LastPoll().IsZero() {
+		a.printf("Last poll: %s\n", store.LastPoll().Format(time.RFC3339))
+	} else {
+		a.println("Last poll: never")
+	}
+
+	a.printf("Service:   installed=%v (%s)\n", svcStatus.Installed, svcStatus.ServicePath)
+
+	return nil
+}
+
+func (a *App) cmdHistory(args []string) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	limit := fs.Int("limit", defaultHistoryLimit, "Maximum number of recent runs to display")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse history flags: %w", err)
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+
+	runs := store.RecentRuns(*limit)
+	if a.JSON {
+		return a.emitJSON(runs)
+	}
+
+	if len(runs) == 0 {
+		a.println("No runs recorded yet.")
+
+		return nil
+	}
+
+	for _, r := range runs {
+		a.printf(
+			"%s  [%s]  rule=%s  repo=%s  event=%s  harness=%s  resume=%q\n",
+			r.StartedAt.Format(time.RFC3339),
+			r.Status,
+			r.Rule,
+			r.Repo,
+			r.EventType,
+			r.Harness,
+			r.ResumeCmd,
+		)
+
+		if r.Error != "" {
+			a.printf("    error: %s\n", r.Error)
+		}
+	}
+
+	return nil
+}
+
+func (a *App) cmdService(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("%w: usage: gh-dispatch service <install|uninstall|status>", ErrUsage)
+	}
+
+	switch args[0] {
+	case "install":
+		return a.cmdServiceInstall()
+	case "uninstall":
+		return a.cmdServiceUninstall()
+	case "status":
+		return a.cmdServiceStatus()
+	default:
+		return fmt.Errorf(
+			"%w: unknown service subcommand %q (expected: install, uninstall, status)",
+			ErrUsage,
+			args[0],
+		)
+	}
+}
+
+func (a *App) cmdServiceInstall() error {
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	if valErr := cfg.Validate(a.ConfigDir); valErr != nil {
+		return fmt.Errorf("validate config: %w", valErr)
+	}
+
+	binPath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable path: %w", err)
+	}
+
+	svcPath, err := service.Install(
+		context.Background(),
+		binPath,
+		a.ConfigDir,
+		cfg.EffectiveStateDir(),
+	)
+	if err != nil {
+		return fmt.Errorf("install service: %w", err)
+	}
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{"ok": true, "service_path": svcPath})
+	}
+
+	a.printf("Installed and started user service: %s\n", svcPath)
+
+	return nil
+}
+
+func (a *App) cmdServiceUninstall() error {
+	svcPath, err := service.Uninstall(context.Background())
+	if err != nil {
+		return fmt.Errorf("uninstall service: %w", err)
+	}
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{"ok": true, jsonKeyRemoved: svcPath})
+	}
+
+	a.printf("Uninstalled user service: %s\n", svcPath)
+
+	return nil
+}
+
+func (a *App) cmdServiceStatus() error {
+	st, err := service.Inspect(context.Background())
+	if err != nil {
+		return fmt.Errorf("inspect service: %w", err)
+	}
+
+	if a.JSON {
+		return a.emitJSON(st)
+	}
+
+	a.printf(
+		"Platform:  %s\nInstalled: %v\nPath:      %s\n",
+		st.Platform,
+		st.Installed,
+		st.ServicePath,
+	)
+
+	if st.Detail != "" {
+		a.printf("Detail:    %s\n", st.Detail)
+	}
+
+	return nil
+}

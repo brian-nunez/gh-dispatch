@@ -1,0 +1,130 @@
+// Package worktree manages isolated detached git worktrees for harness runs.
+package worktree
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	dirPerm     = 0o750
+	maxSlugLen  = 48
+	defaultRef  = "HEAD"
+	defaultSlug = "run"
+)
+
+// ErrEmptyRepoDir is returned when Create is called without a repository path.
+var ErrEmptyRepoDir = errors.New("repoDir is empty")
+
+// Handle tracks an isolated detached git worktree created for a single run.
+type Handle struct {
+	Path    string
+	RepoDir string
+}
+
+// Create creates an isolated detached git worktree under <stateDir>/worktrees/ for repoDir.
+func Create(ctx context.Context, repoDir, stateDir, slug, baseRef string) (*Handle, error) {
+	if repoDir == "" {
+		return nil, ErrEmptyRepoDir
+	}
+
+	check := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--git-dir")
+	if out, err := check.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf(
+			"%s is not a git repository: %w (%s)",
+			repoDir,
+			err,
+			strings.TrimSpace(string(out)),
+		)
+	}
+
+	wtRoot := filepath.Join(stateDir, "worktrees")
+	if err := os.MkdirAll(wtRoot, dirPerm); err != nil {
+		return nil, fmt.Errorf("create worktree root: %w", err)
+	}
+
+	safeSlug := sanitizeSlug(slug)
+	wtDir := filepath.Join(wtRoot, fmt.Sprintf("%s-%d", safeSlug, time.Now().UnixNano()))
+
+	ref := strings.TrimSpace(baseRef)
+	if ref == "" {
+		ref = defaultRef
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "worktree", "add", "--detach", wtDir, ref)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf(
+			"git worktree add %s: %w (%s)",
+			wtDir,
+			err,
+			strings.TrimSpace(string(out)),
+		)
+	}
+
+	return &Handle{Path: wtDir, RepoDir: repoDir}, nil
+}
+
+// Remove deletes the isolated git worktree and prunes stale git worktree metadata.
+func (h *Handle) Remove(ctx context.Context) error {
+	if h == nil || h.Path == "" {
+		return nil
+	}
+
+	cmd := exec.CommandContext(
+		ctx,
+		"git",
+		"-C",
+		h.RepoDir,
+		"worktree",
+		"remove",
+		"--force",
+		h.Path,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		rmErr := os.RemoveAll(h.Path)
+		pruneErr := exec.CommandContext(ctx, "git", "-C", h.RepoDir, "worktree", "prune").Run()
+
+		return errors.Join(
+			fmt.Errorf(
+				"git worktree remove %s: %w (%s)",
+				h.Path,
+				err,
+				strings.TrimSpace(string(out)),
+			),
+			rmErr,
+			pruneErr,
+		)
+	}
+
+	return nil
+}
+
+func sanitizeSlug(s string) string {
+	var b strings.Builder
+
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+			_, _ = b.WriteRune(r)
+		default:
+			_ = b.WriteByte('-')
+		}
+	}
+
+	res := strings.Trim(b.String(), "-")
+	if res == "" {
+		return defaultSlug
+	}
+
+	if len(res) > maxSlugLen {
+		res = res[:maxSlugLen]
+	}
+
+	return res
+}
