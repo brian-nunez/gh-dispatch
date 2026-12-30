@@ -123,36 +123,29 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 func (a *App) dispatch(sub string, subArgs []string) error {
-	switch sub {
-	case "init":
-		return a.cmdInit(subArgs)
-	case "validate":
-		return a.cmdValidate(subArgs)
-	case jsonKeyConfig:
-		return a.cmdConfig(subArgs)
-	case "repo":
-		return a.cmdRepo(subArgs)
-	case "harness":
-		return a.cmdHarness(subArgs)
-	case "prompt":
-		return a.cmdPrompt(subArgs)
-	case jsonKeyRule:
-		return a.cmdRule(subArgs)
-	case "test":
-		return a.cmdTest(subArgs)
-	case "poll":
-		return a.cmdPoll(subArgs)
-	case "watch":
-		return a.cmdWatch(subArgs)
-	case "status":
-		return a.cmdStatus(subArgs)
-	case "history":
-		return a.cmdHistory(subArgs)
-	case "service":
-		return a.cmdService(subArgs)
-	default:
+	handlers := map[string]func([]string) error{
+		"init":        a.cmdInit,
+		"validate":    a.cmdValidate,
+		jsonKeyConfig: a.cmdConfig,
+		"repo":        a.cmdRepo,
+		"harness":     a.cmdHarness,
+		"prompt":      a.cmdPrompt,
+		jsonKeyRule:   a.cmdRule,
+		"test":        a.cmdTest,
+		"trigger":     a.cmdTrigger,
+		"poll":        a.cmdPoll,
+		"watch":       a.cmdWatch,
+		"status":      a.cmdStatus,
+		"history":     a.cmdHistory,
+		"service":     a.cmdService,
+	}
+
+	handler, ok := handlers[sub]
+	if !ok {
 		return fmt.Errorf("%w: unknown command %q (run `gh-dispatch help`)", ErrUsage, sub)
 	}
+
+	return handler(subArgs)
 }
 
 func (a *App) writeError(stdout, stderr io.Writer, err error) {
@@ -268,6 +261,7 @@ Setup & Management Commands:
   rule       Manage event-to-harness rules (add | list | enable | disable | remove)
 
 Execution & Operations:
+  trigger    Fetch a real PR or issue from GitHub and dispatch matching rules immediately
   test       Simulate a GitHub event against your rules (dry-run by default; --live to spawn)
   poll       Run a single poll pass across all watched repos
   watch      Run the foreground polling loop (SIGINT/SIGTERM to stop)

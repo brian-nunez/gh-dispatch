@@ -24,21 +24,7 @@ const (
 	maxStatusRunSample  = 200
 )
 
-func (a *App) buildEngine() (*engine.Engine, *state.Store, error) {
-	cfg, err := a.loadConfig()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if valErr := cfg.Validate(a.ConfigDir); valErr != nil {
-		return nil, nil, fmt.Errorf("validate config: %w", valErr)
-	}
-
-	store, err := state.Open(cfg.EffectiveStateDir())
-	if err != nil {
-		return nil, nil, fmt.Errorf("open state store: %w", err)
-	}
-
+func newGitHubClient(cfg *config.Config) *github.Client {
 	var tokens github.TokenProvider
 	if cfg.GitHub.Auth == "env" {
 		tokens = github.EnvTokenProvider{EnvVar: cfg.GitHub.TokenEnv}
@@ -46,7 +32,25 @@ func (a *App) buildEngine() (*engine.Engine, *state.Store, error) {
 		tokens = &github.GHCLITokenProvider{}
 	}
 
-	client := github.NewClient(cfg.GitHub.APIBaseURL, tokens)
+	return github.NewClient(cfg.GitHub.APIBaseURL, tokens)
+}
+
+func (a *App) buildEngine() (*engine.Engine, *state.Store, *github.Client, error) {
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	if valErr := cfg.Validate(a.ConfigDir); valErr != nil {
+		return nil, nil, nil, fmt.Errorf("validate config: %w", valErr)
+	}
+
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("open state store: %w", err)
+	}
+
+	client := newGitHubClient(cfg)
 
 	logOut := a.Err
 	if !a.JSON {
@@ -55,7 +59,7 @@ func (a *App) buildEngine() (*engine.Engine, *state.Store, error) {
 
 	eng := engine.New(a.ConfigDir, cfg, client, store, harness.NewDispatcher(), logOut)
 
-	return eng, store, nil
+	return eng, store, client, nil
 }
 
 func (a *App) cmdWatch(args []string) error {
@@ -67,7 +71,7 @@ func (a *App) cmdWatch(args []string) error {
 		return fmt.Errorf("parse watch flags: %w", err)
 	}
 
-	eng, _, err := a.buildEngine()
+	eng, _, _, err := a.buildEngine()
 	if err != nil {
 		return err
 	}
@@ -91,7 +95,7 @@ func (a *App) cmdPoll(args []string) error {
 		return fmt.Errorf("parse poll flags: %w", err)
 	}
 
-	eng, _, err := a.buildEngine()
+	eng, _, _, err := a.buildEngine()
 	if err != nil {
 		return err
 	}
@@ -118,7 +122,7 @@ func (a *App) cmdTest(args []string) error {
 		return err
 	}
 
-	eng, store, err := a.buildEngine()
+	eng, store, _, err := a.buildEngine()
 	if err != nil {
 		return err
 	}
@@ -144,6 +148,139 @@ func (a *App) cmdTest(args []string) error {
 	}
 
 	return nil
+}
+
+type triggerOptions struct {
+	repo      string
+	pr        int
+	issue     int
+	eventType string
+	ruleName  string
+	dryRun    bool
+}
+
+func (a *App) cmdTrigger(args []string) error {
+	opts, err := parseTriggerFlags(a.Err, args)
+	if err != nil {
+		return err
+	}
+
+	eng, store, client, err := a.buildEngine()
+	if err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+
+	ev, err := fetchTriggerEvent(ctx, client, opts)
+	if err != nil {
+		return err
+	}
+
+	recs, err := dispatchTrigger(ctx, eng, ev, opts.ruleName, opts.dryRun)
+	if err != nil {
+		return err
+	}
+
+	if saveErr := store.Save(); saveErr != nil {
+		return fmt.Errorf("save state after trigger: %w", saveErr)
+	}
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{
+			"ok":      true,
+			"dry_run": opts.dryRun,
+			"event":   ev,
+			"matched": len(recs),
+			"runs":    recs,
+		})
+	}
+
+	if len(recs) == 0 {
+		a.printf("No rules matched %s on %s.\n", ev.Type, ev.Repo)
+	}
+
+	return nil
+}
+
+func parseTriggerFlags(
+	errOut interface{ Write([]byte) (int, error) },
+	args []string,
+) (triggerOptions, error) {
+	fs := flag.NewFlagSet("trigger", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+
+	repo := fs.String("repo", "", "Repository slug (owner/repo)")
+	pr := fs.Int("pr", 0, "Pull request number to fetch and trigger")
+	issue := fs.Int("issue", 0, "Issue number to fetch and trigger")
+	eventType := fs.String(
+		"event",
+		"",
+		"Override event type (defaults to pull_request.opened or issues.opened)",
+	)
+	ruleName := fs.String("rule", "", "Optional specific rule name to run directly")
+	dryRun := fs.Bool("dry-run", false, "Log matched commands without spawning harnesses")
+
+	if _, err := parseFlagsInterspersed(fs, args); err != nil {
+		return triggerOptions{}, err
+	}
+
+	if *repo == "" || (*pr <= 0 && *issue <= 0) || (*pr > 0 && *issue > 0) {
+		return triggerOptions{}, fmt.Errorf(
+			"%w: usage: gh-dispatch trigger --repo <owner/repo> (--pr <N> | --issue <N>) [--rule <name>] [--event <type>] [--dry-run]",
+			ErrUsage,
+		)
+	}
+
+	return triggerOptions{
+		repo:      *repo,
+		pr:        *pr,
+		issue:     *issue,
+		eventType: *eventType,
+		ruleName:  *ruleName,
+		dryRun:    *dryRun,
+	}, nil
+}
+
+func fetchTriggerEvent(
+	ctx context.Context,
+	client *github.Client,
+	opts triggerOptions,
+) (github.Event, error) {
+	if opts.pr > 0 {
+		ev, err := client.FetchPullRequest(ctx, opts.repo, opts.pr, opts.eventType)
+		if err != nil {
+			return github.Event{}, fmt.Errorf("fetch PR %s#%d: %w", opts.repo, opts.pr, err)
+		}
+
+		return ev, nil
+	}
+
+	ev, err := client.FetchIssue(ctx, opts.repo, opts.issue, opts.eventType)
+	if err != nil {
+		return github.Event{}, fmt.Errorf("fetch issue %s#%d: %w", opts.repo, opts.issue, err)
+	}
+
+	return ev, nil
+}
+
+func dispatchTrigger(
+	ctx context.Context,
+	eng *engine.Engine,
+	ev github.Event,
+	ruleName string,
+	dryRun bool,
+) ([]state.RunRecord, error) {
+	if ruleName != "" {
+		rec, err := eng.DispatchRule(ctx, ev, ruleName, dryRun)
+		if err != nil {
+			return nil, fmt.Errorf("dispatch rule %q: %w", ruleName, err)
+		}
+
+		return []state.RunRecord{rec}, nil
+	}
+
+	return eng.DispatchEvent(ctx, ev, dryRun), nil
 }
 
 func parseTestEventFlags(

@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +27,9 @@ const (
 	pollJitterTolerance    = 500 * time.Millisecond
 	statusError            = "error"
 )
+
+// ErrRuleNotFound is returned when DispatchRule is asked to run an unknown rule name.
+var ErrRuleNotFound = errors.New("rule not found")
 
 // Poller fetches repository events and workflow runs from GitHub.
 type Poller interface {
@@ -247,6 +251,25 @@ func (e *Engine) DispatchEvent(
 	wg.Wait()
 
 	return records
+}
+
+// DispatchRule executes a single named rule for ev directly, bypassing event filters.
+func (e *Engine) DispatchRule(
+	ctx context.Context,
+	ev github.Event,
+	ruleName string,
+	dryRun bool,
+) (state.RunRecord, error) {
+	for _, rule := range e.Config.Rules {
+		if rule.Name == ruleName {
+			rec := e.runRule(ctx, rule, ev, dryRun)
+			e.Store.RecordRun(rec)
+
+			return rec, nil
+		}
+	}
+
+	return state.RunRecord{}, fmt.Errorf("%w: %q", ErrRuleNotFound, ruleName)
 }
 
 func (e *Engine) collectPendingEvents(

@@ -245,6 +245,12 @@ Check that `"ok": true` and `"matched"` equals the expected number of rules. To 
   gh-dispatch --json service install
   gh-dispatch --json service status
   ```
+- **Force a re-review or manually trigger a real PR/issue** (fetches live metadata from GitHub):
+  ```bash
+  gh-dispatch --json trigger --repo owner/repo --pr 42
+  # Optional: target a specific rule or preview with --dry-run
+  gh-dispatch --json trigger --repo owner/repo --pr 42 --rule pr-review --dry-run
+  ```
 - **Inspect past runs and native session resume commands:**
   ```bash
   gh-dispatch --json history --limit 20

@@ -92,6 +92,7 @@ All GitHub Events API types are supported automatically by normalizing `<Name>Ev
 - `gh-dispatch harness add | list | remove`
 - `gh-dispatch prompt list | show | set | remove`
 - `gh-dispatch rule add | list | enable | disable | remove`
+- `gh-dispatch trigger --repo <owner/repo> (--pr <N> | --issue <N>) [--rule <name>] [--dry-run]`
 - `gh-dispatch test --repo <owner/repo> --event <type> [--live]`
 - `gh-dispatch poll [--dry-run]`
 - `gh-dispatch watch [--dry-run]`

@@ -164,6 +164,95 @@ func (c *Client) PollWorkflowRuns(ctx context.Context, repo, etag string) (PollR
 	return PollResult{Events: events, ETag: newETag, NotModified: false}, nil
 }
 
+// FetchPullRequest loads real PR metadata from GitHub and builds a trigger Event.
+func (c *Client) FetchPullRequest(
+	ctx context.Context,
+	repo string,
+	number int,
+	eventType string,
+) (Event, error) {
+	url := fmt.Sprintf("%s/repos/%s/pulls/%d", c.BaseURL, repo, number)
+
+	body, _, _, err := c.get(ctx, url, "")
+	if err != nil {
+		return Event{}, err
+	}
+
+	var pr map[string]any
+	if unmarshalErr := json.Unmarshal(body, &pr); unmarshalErr != nil {
+		return Event{}, fmt.Errorf("decode pull request %s#%d: %w", repo, number, unmarshalErr)
+	}
+
+	if eventType == "" {
+		eventType = "pull_request.opened"
+	}
+
+	ev := newManualEvent(repo, number, eventType, "pr")
+	extractPRFields(&ev, pr)
+
+	return ev, nil
+}
+
+// FetchIssue loads real issue metadata from GitHub and builds a trigger Event.
+func (c *Client) FetchIssue(
+	ctx context.Context,
+	repo string,
+	number int,
+	eventType string,
+) (Event, error) {
+	url := fmt.Sprintf("%s/repos/%s/issues/%d", c.BaseURL, repo, number)
+
+	body, _, _, err := c.get(ctx, url, "")
+	if err != nil {
+		return Event{}, err
+	}
+
+	var issue map[string]any
+	if unmarshalErr := json.Unmarshal(body, &issue); unmarshalErr != nil {
+		return Event{}, fmt.Errorf("decode issue %s#%d: %w", repo, number, unmarshalErr)
+	}
+
+	if eventType == "" {
+		eventType = "issues.opened"
+	}
+
+	ev := newManualEvent(repo, number, eventType, "issue")
+	extractIssueFields(&ev, issue)
+
+	if user := mapField(issue, "user"); user != nil && ev.Author == "" {
+		ev.Author = strField(user, "login")
+		ev.IsBot = isBotUser(ev.Author, strField(user, "type"))
+	}
+
+	return ev, nil
+}
+
+func newManualEvent(repo string, number int, eventType, kind string) Event {
+	cat, action, _ := strings.Cut(eventType, ".")
+
+	return Event{
+		ID:         fmt.Sprintf("trigger:%s:%d:%d", kind, number, time.Now().UnixNano()),
+		Repo:       repo,
+		RawType:    "",
+		Category:   cat,
+		Action:     action,
+		Type:       eventType,
+		CreatedAt:  time.Now(),
+		Author:     "",
+		IsBot:      false,
+		IsDraft:    false,
+		Number:     number,
+		Title:      "",
+		URL:        "",
+		HeadRef:    "",
+		BaseRef:    "",
+		HeadSHA:    "",
+		Labels:     nil,
+		Conclusion: "",
+		Payload:    nil,
+	}
+}
+
 func (c *Client) get(ctx context.Context, url, etag string) ([]byte, string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

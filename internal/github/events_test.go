@@ -108,3 +108,63 @@ func TestClientETagCaching(t *testing.T) {
 		t.Fatalf("expected 2 HTTP calls, got %d", calls)
 	}
 }
+
+func newFixtureServer(t *testing.T, wantPath, body string) *httptest.Server {
+	t.Helper()
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != wantPath {
+			w.WriteHeader(http.StatusNotFound)
+
+			return
+		}
+
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
+	}))
+}
+
+func TestClientFetchPullRequest(t *testing.T) {
+	t.Parallel()
+
+	srv := newFixtureServer(
+		t,
+		"/repos/acme/api/pulls/7",
+		`{"number":7,"title":"Fix bug","html_url":"https://github.com/acme/api/pull/7","head":{"ref":"fix/x","sha":"abc"},"base":{"ref":"main"},"user":{"login":"alice"}}`,
+	)
+	defer srv.Close()
+
+	client := github.NewClient(srv.URL, github.StaticTokenProvider{Value: "tok"})
+
+	ev, err := client.FetchPullRequest(t.Context(), "acme/api", 7, "")
+	if err != nil {
+		t.Fatalf("FetchPullRequest failed: %v", err)
+	}
+
+	if ev.Type != "pull_request.opened" || ev.HeadRef != "fix/x" || ev.Author != "alice" {
+		t.Fatalf("unexpected PR event: %+v", ev)
+	}
+}
+
+func TestClientFetchIssue(t *testing.T) {
+	t.Parallel()
+
+	srv := newFixtureServer(
+		t,
+		"/repos/acme/api/issues/9",
+		`{"number":9,"title":"Crash","html_url":"https://github.com/acme/api/issues/9","user":{"login":"bob"}}`,
+	)
+	defer srv.Close()
+
+	client := github.NewClient(srv.URL, github.StaticTokenProvider{Value: "tok"})
+
+	ev, err := client.FetchIssue(t.Context(), "acme/api", 9, "")
+	if err != nil {
+		t.Fatalf("FetchIssue failed: %v", err)
+	}
+
+	if ev.Type != "issues.opened" || ev.Number != 9 || ev.Author != "bob" {
+		t.Fatalf("unexpected issue event: %+v", ev)
+	}
+}
