@@ -101,7 +101,7 @@ func (d *Dispatcher) Run(ctx context.Context, req Request) (Result, error) {
 	}
 }
 
-func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error) {
+func buildT3CodeArgs(req Request) ([]string, string) {
 	args := []string{"thread", "start", "--json", "--generate-title"}
 	if req.Harness.Provider != "" {
 		args = append(args, "--provider", req.Harness.Provider)
@@ -132,6 +132,12 @@ func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error)
 	}
 
 	args = append(args, projectPath, "-")
+
+	return args, projectPath
+}
+
+func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error) {
+	args, projectPath := buildT3CodeArgs(req)
 	fullCmd := append([]string{"t3"}, args...)
 
 	if req.DryRun {
@@ -145,6 +151,12 @@ func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error)
 	}
 
 	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, req.Prompt, "t3", args...)
+	if err != nil && strings.Contains(out, "No T3 Code project matches") {
+		if addErr := ensureT3Project(ctx, req.WorkDir, projectPath); addErr == nil {
+			out, dur, err = execWithStdin(ctx, req.WorkDir, nil, req.Prompt, "t3", args...)
+		}
+	}
+
 	res := Result{
 		SessionID: "",
 		ResumeCmd: "Open in T3 Code sidebar",
@@ -159,6 +171,12 @@ func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error)
 	}
 
 	return res, err
+}
+
+func ensureT3Project(ctx context.Context, workDir, projectPath string) error {
+	_, _, err := execWithStdin(ctx, workDir, nil, "", "t3", "project", "add", projectPath)
+
+	return err
 }
 
 func (d *Dispatcher) runCodex(ctx context.Context, req Request) (Result, error) {
