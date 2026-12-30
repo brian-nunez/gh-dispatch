@@ -100,3 +100,7 @@ All GitHub Events API types are supported automatically by normalizing `<Name>Ev
 - `gh-dispatch service install | uninstall | status`
 
 Pass `--json` before any subcommand for structured JSON output, and `--config-dir <dir>` to target a custom config directory.
+
+## Examples
+
+See [examples/README.md](examples/README.md) for complete, copy-pasteable setups covering T3 Code (multi-provider), GitHub Copilot only, Codex (`gpt-6.2-sol` + `gpt-6.3-astra`), Claude Code (`claude-opus-5-5`), and Antigravity (`gemini-4-helium`).

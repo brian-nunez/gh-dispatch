@@ -1,0 +1,46 @@
+version: 1
+
+github:
+  auth: gh
+  poll_interval: 60s
+
+runtime:
+  max_concurrency: 2
+  on_startup: skip_existing
+  max_age: 2h
+  notify: true
+
+repos:
+  acme/go-payments:
+    path: ~/code/go-payments
+    base_branch: main
+
+harnesses:
+  claude-opus-high:
+    type: claude
+    model: claude-opus-5-5
+    worktree: true
+    allow_tools:
+      - "Bash(git:*)"
+      - "Bash(gh:*)"
+      - "Bash(go test:*)"
+      - "Read"
+      - "Grep"
+      - "Glob"
+    args:
+      - "--effort"
+      - "high"
+
+rules:
+  - name: go-payments-correctness-review
+    enabled: true
+    repos:
+      - acme/go-payments
+    events:
+      - pull_request.opened
+      - pull_request.ready_for_review
+    filters:
+      ignore_drafts: true
+      ignore_bots: true
+    harness: claude-opus-high
+    prompt_file: prompts/go-correctness-review.md

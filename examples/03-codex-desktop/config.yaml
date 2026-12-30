@@ -1,0 +1,63 @@
+version: 1
+
+github:
+  auth: gh
+  poll_interval: 60s
+
+runtime:
+  max_concurrency: 2
+  on_startup: skip_existing
+  max_age: 2h
+  notify: true
+
+repos:
+  acme/go-service:
+    path: ~/code/go-service
+    base_branch: main
+
+harnesses:
+  codex-sol:
+    type: codex
+    model: gpt-6.2-sol
+    worktree: true
+
+  codex-astra:
+    type: codex
+    model: gpt-6.3-astra
+    worktree: true
+    args:
+      - "--profile"
+      - "deep-review"
+
+rules:
+  - name: go-everyday-pr-review
+    enabled: true
+    repos:
+      - acme/go-service
+    events:
+      - pull_request.opened
+      - pull_request.ready_for_review
+    filters:
+      ignore_drafts: true
+      ignore_bots: true
+      labels_exclude:
+        - architecture
+        - breaking-change
+    harness: codex-sol
+    prompt_file: prompts/go-quick-pr-review.md
+
+  - name: go-deep-architecture-review
+    enabled: true
+    repos:
+      - acme/go-service
+    events:
+      - pull_request.opened
+      - pull_request.ready_for_review
+    filters:
+      ignore_drafts: true
+      ignore_bots: true
+      labels_include:
+        - architecture
+        - breaking-change
+    harness: codex-astra
+    prompt_file: prompts/go-deep-architecture-review.md

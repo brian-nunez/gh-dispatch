@@ -1,0 +1,45 @@
+version: 1
+
+github:
+  auth: gh
+  poll_interval: 60s
+
+runtime:
+  max_concurrency: 2
+  on_startup: skip_existing
+  max_age: 2h
+  notify: true
+
+repos:
+  acme/go-monorepo:
+    path: ~/code/go-monorepo
+    base_branch: main
+
+harnesses:
+  copilot-neon-1m:
+    type: copilot
+    model: gemini-4-neon
+    worktree: true
+    allow_tools:
+      - "shell(git:*)"
+      - "shell(gh:*)"
+      - "shell(go:test:*)"
+    args:
+      - "--reasoning-effort"
+      - "high"
+      - "--context-window"
+      - "1000000"
+
+rules:
+  - name: go-monorepo-perf-review
+    enabled: true
+    repos:
+      - acme/go-monorepo
+    events:
+      - pull_request.opened
+      - pull_request.ready_for_review
+    filters:
+      ignore_drafts: true
+      ignore_bots: true
+    harness: copilot-neon-1m
+    prompt_file: prompts/go-perf-review.md
