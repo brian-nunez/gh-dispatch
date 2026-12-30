@@ -104,3 +104,13 @@ Pass `--json` before any subcommand for structured JSON output, and `--config-di
 ## Examples
 
 See [examples/README.md](examples/README.md) for complete, copy-pasteable setups covering T3 Code (multi-provider), GitHub Copilot only, Codex (`gpt-6.2-sol` + `gpt-6.3-astra`), Claude Code (`claude-opus-5-5`), and Antigravity (`gemini-4-helium`).
+
+## Editor Autocomplete (JSON Schema)
+
+`gh-dispatch init` automatically adds a `yaml-language-server` header to `config.yaml` pointing to [schema/config.schema.json](schema/config.schema.json):
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/brian-nunez/gh-dispatch/main/schema/config.schema.json
+```
+
+VS Code (Red Hat YAML extension), Neovim (`yamlls`), Zed, and JetBrains IDEs use this comment to provide key autocomplete, enum dropdowns, hover docs, and inline validation. *(While the repo is private, you can also point `$schema=` to a local file path to `schema/config.schema.json`.)*

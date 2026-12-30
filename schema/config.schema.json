@@ -1,0 +1,355 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/brian-nunez/gh-dispatch/main/schema/config.schema.json",
+  "title": "gh-dispatch configuration",
+  "description": "Configuration schema for gh-dispatch (local GitHub event watcher and multi-harness agent dispatcher).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "harnesses"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Configuration schema version (must be 1)."
+    },
+    "github": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GitHub authentication and polling defaults.",
+      "properties": {
+        "auth": {
+          "type": "string",
+          "enum": ["gh", "env"],
+          "default": "gh",
+          "description": "Authentication source: 'gh' reuses `gh auth token`; 'env' reads the environment variable named by token_env."
+        },
+        "token_env": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Environment variable containing the GitHub token (required when auth is 'env').",
+          "examples": ["GITHUB_TOKEN"]
+        },
+        "api_base_url": {
+          "type": "string",
+          "format": "uri",
+          "default": "https://api.github.com",
+          "description": "GitHub REST API base URL (override for GitHub Enterprise Server)."
+        },
+        "poll_interval": {
+          "$ref": "#/definitions/duration",
+          "default": "60s",
+          "description": "Default polling interval across watched repositories (minimum 5s)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "auth": { "const": "env" } },
+            "required": ["auth"]
+          },
+          "then": {
+            "required": ["token_env"]
+          }
+        }
+      ]
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Execution concurrency, startup catch-up behavior, notifications, and storage directories.",
+      "properties": {
+        "max_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "Maximum number of agent harness runs executing concurrently."
+        },
+        "on_startup": {
+          "type": "string",
+          "enum": ["skip_existing", "catch_up"],
+          "default": "skip_existing",
+          "description": "Behavior on the first poll for a repository: 'skip_existing' records existing events as baseline without dispatching; 'catch_up' dispatches recent events within max_age."
+        },
+        "max_age": {
+          "$ref": "#/definitions/duration",
+          "default": "2h",
+          "description": "Ignore events older than this duration when dispatching."
+        },
+        "notify": {
+          "type": "boolean",
+          "default": true,
+          "description": "Send native desktop notifications (macOS Notification Center / Linux notify-send) with session resume commands."
+        },
+        "state_dir": {
+          "type": "string",
+          "description": "Optional override for state directory storing state.json and temporary worktrees."
+        },
+        "fallback_dir": {
+          "type": "string",
+          "description": "Optional fallback working directory when a watched repo has no local checkout path configured."
+        },
+        "keep_worktrees": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep managed detached git worktrees on disk after non-t3code harness runs finish."
+        }
+      }
+    },
+    "repos": {
+      "type": "object",
+      "description": "Map of GitHub repository slugs ('owner/repo') to local checkout paths and per-repo overrides.",
+      "propertyNames": {
+        "pattern": "^[^\\s/]+/[^\\s/]+$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Local git checkout path used as working directory and worktree source (supports ~/)."
+          },
+          "poll_interval": {
+            "$ref": "#/definitions/duration",
+            "description": "Optional per-repository poll interval override."
+          },
+          "base_branch": {
+            "type": "string",
+            "description": "Optional git ref/branch to detach worktrees from (defaults to HEAD).",
+            "examples": ["main", "master"]
+          }
+        }
+      }
+    },
+    "harnesses": {
+      "type": "object",
+      "description": "Named reusable target harness profiles referenced by rules.",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/harness"
+      }
+    },
+    "rules": {
+      "type": "array",
+      "description": "Event-to-harness dispatch rules.",
+      "items": {
+        "$ref": "#/definitions/rule"
+      }
+    }
+  },
+  "definitions": {
+    "duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+      "examples": ["30s", "60s", "2m", "30m", "2h"]
+    },
+    "harness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["t3code", "codex", "copilot", "claude", "webhook", "command"],
+          "description": "Target harness driver."
+        },
+        "worktree": {
+          "type": "boolean",
+          "default": true,
+          "description": "Isolate each run in a git worktree (defaults to true for local CLI harnesses; set false to run directly in repo path)."
+        },
+        "provider": {
+          "type": "string",
+          "description": "T3 Code --provider flag (only for type: t3code).",
+          "examples": ["codex", "claudeAgent", "antigravity", "copilot"]
+        },
+        "model": {
+          "type": "string",
+          "description": "Model identifier passed to the harness.",
+          "examples": ["gemini-4-neon", "gemini-4-helium", "claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-sol"]
+        },
+        "agent": {
+          "type": "string",
+          "description": "Named custom agent profile (--agent, for type: copilot)."
+        },
+        "allow_tools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Explicit tool allowlist (for type: copilot or claude)."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Additional CLI flags forwarded verbatim to the harness binary."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "HTTP endpoint URL (required when type is 'webhook')."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "HTTP headers for webhook requests (${ENV_VAR} references are expanded at runtime)."
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "Command and arguments to execute (required when type is 'command'; '{{prompt}}' is replaced with the rendered prompt)."
+        },
+        "timeout": {
+          "$ref": "#/definitions/duration",
+          "default": "30m",
+          "description": "Maximum execution time per dispatch run."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "type": { "const": "webhook" } },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["url"]
+          }
+        },
+        {
+          "if": {
+            "properties": { "type": { "const": "command" } },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["argv"]
+          }
+        }
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "repos", "events", "harness"],
+      "oneOf": [
+        { "required": ["prompt"] },
+        { "required": ["prompt_file"] }
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique rule name."
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether this rule is active."
+        },
+        "repos": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*|[^\\s/]+/[^\\s/]+)$"
+          },
+          "description": "Repository slugs ('owner/repo') or '*' to match all configured repos."
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "examples": [
+              "pull_request.opened",
+              "pull_request.ready_for_review",
+              "pull_request.synchronize",
+              "pull_request.*",
+              "issues.opened",
+              "issue_comment.created",
+              "pull_request_review.submitted",
+              "pull_request_review_comment.created",
+              "workflow_run.completed",
+              "push",
+              "release.published",
+              "*"
+            ]
+          },
+          "description": "Normalized GitHub event patterns (exact, category.*, or *)."
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional event filters.",
+          "properties": {
+            "ignore_drafts": {
+              "type": "boolean",
+              "default": false,
+              "description": "Skip draft pull requests and draft releases."
+            },
+            "ignore_bots": {
+              "type": "boolean",
+              "default": false,
+              "description": "Skip events authored by GitHub bots."
+            },
+            "authors_include": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Only match events authored by these GitHub logins."
+            },
+            "authors_exclude": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Exclude events authored by these GitHub logins."
+            },
+            "labels_include": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Only match PRs/issues carrying at least one of these labels."
+            },
+            "labels_exclude": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Skip PRs/issues carrying any of these labels."
+            },
+            "base_branches": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Only match pull requests targeting these base branches."
+            },
+            "branches": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Only match events on these head branches."
+            },
+            "conclusions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "examples": ["failure", "success", "cancelled", "timed_out", "changes_requested", "approved"]
+              },
+              "description": "Only match workflow_run or review events with these conclusions."
+            }
+          }
+        },
+        "harness": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of a harness defined under top-level harnesses."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Inline Go text/template prompt (mutually exclusive with prompt_file)."
+        },
+        "prompt_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to a prompt template file, resolved relative to the config directory (mutually exclusive with prompt).",
+          "examples": ["prompts/pr-review.md"]
+        }
+      }
+    }
+  }
+}

@@ -21,6 +21,8 @@ const (
 	ConfigFileName = "config.yaml"
 	// PromptsDirName is the prompts subdirectory inside the config directory.
 	PromptsDirName = "prompts"
+	// SchemaURL is the canonical JSON Schema URL for editor autocomplete (yaml-language-server).
+	SchemaURL = "https://raw.githubusercontent.com/brian-nunez/gh-dispatch/main/schema/config.schema.json"
 
 	defaultPollInterval   = 60 * time.Second
 	minPollInterval       = 5 * time.Second
@@ -290,10 +292,13 @@ func Save(configDir string, cfg *Config) error {
 		return fmt.Errorf("marshal config: %w", err)
 	}
 
+	header := "# yaml-language-server: $schema=" + SchemaURL + "\n"
+	content := append([]byte(header), data...)
+
 	path := Path(configDir)
 	tmp := path + ".tmp"
 
-	if wrErr := os.WriteFile(tmp, data, filePerm); wrErr != nil {
+	if wrErr := os.WriteFile(tmp, content, filePerm); wrErr != nil {
 		return fmt.Errorf("write temp config: %w", wrErr)
 	}
 
