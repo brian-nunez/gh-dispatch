@@ -21,7 +21,8 @@ func TestRenderUnits(t *testing.T) {
 	}
 
 	if !strings.Contains(mac, service.LaunchdLabel) ||
-		!strings.Contains(mac, "<string>watch</string>") {
+		!strings.Contains(mac, "<string>watch</string>") ||
+		!strings.Contains(mac, "<key>PATH</key>") {
 		t.Fatalf("unexpected plist:\n%s", mac)
 	}
 

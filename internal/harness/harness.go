@@ -43,6 +43,7 @@ type Request struct {
 	Event       github.Event
 	Prompt      string
 	WorkDir     string
+	BaseBranch  string
 	DryRun      bool
 }
 
@@ -101,7 +102,7 @@ func (d *Dispatcher) Run(ctx context.Context, req Request) (Result, error) {
 }
 
 func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error) {
-	args := []string{"thread", "start", "--json"}
+	args := []string{"thread", "start", "--json", "--generate-title"}
 	if req.Harness.Provider != "" {
 		args = append(args, "--provider", req.Harness.Provider)
 	}
@@ -111,7 +112,16 @@ func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error)
 	}
 
 	if req.Harness.WorktreeEnabled() {
-		args = append(args, "--worktree")
+		baseRef := req.BaseBranch
+		if baseRef == "" {
+			baseRef = req.Event.BaseRef
+		}
+
+		if baseRef == "" {
+			baseRef = "HEAD"
+		}
+
+		args = append(args, "--worktree", baseRef)
 	}
 
 	args = append(args, req.Harness.Args...)

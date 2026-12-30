@@ -52,6 +52,11 @@ func Path(goos, home string) (string, error) {
 func RenderUnit(goos, binPath, configDir, logDir string) (string, error) {
 	switch goos {
 	case osDarwin:
+		pathEnv := os.Getenv("PATH")
+		if pathEnv == "" {
+			pathEnv = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+		}
+
 		return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -65,6 +70,11 @@ func RenderUnit(goos, binPath, configDir, logDir string) (string, error) {
     <string>%s</string>
     <string>watch</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>%s</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -75,7 +85,7 @@ func RenderUnit(goos, binPath, configDir, logDir string) (string, error) {
   <string>%s</string>
 </dict>
 </plist>
-`, LaunchdLabel, binPath, configDir, filepath.Join(logDir, "gh-dispatch.out.log"), filepath.Join(logDir, "gh-dispatch.err.log")), nil
+`, LaunchdLabel, binPath, configDir, pathEnv, filepath.Join(logDir, "gh-dispatch.out.log"), filepath.Join(logDir, "gh-dispatch.err.log")), nil
 
 	case osLinux:
 		return fmt.Sprintf(`[Unit]

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 const (
 	minTickInterval        = 5 * time.Second
 	worktreeCleanupTimeout = 15 * time.Second
+	pollJitterTolerance    = 500 * time.Millisecond
 	statusError            = "error"
 )
 
@@ -41,7 +43,8 @@ type Engine struct {
 	Logger    io.Writer
 	Notify    func(ctx context.Context, title, body string)
 
-	lastRepoPoll map[string]time.Time
+	lastRepoPoll  map[string]time.Time
+	configModTime time.Time
 }
 
 // New constructs an Engine with default desktop notification wiring.
@@ -57,15 +60,21 @@ func New(
 		logger = io.Discard
 	}
 
+	var modTime time.Time
+	if info, err := os.Stat(config.Path(configDir)); err == nil {
+		modTime = info.ModTime()
+	}
+
 	return &Engine{
-		ConfigDir:    configDir,
-		Config:       cfg,
-		Poller:       poller,
-		Store:        store,
-		Runner:       runner,
-		Logger:       logger,
-		Notify:       notify.Send,
-		lastRepoPoll: map[string]time.Time{},
+		ConfigDir:     configDir,
+		Config:        cfg,
+		Poller:        poller,
+		Store:         store,
+		Runner:        runner,
+		Logger:        logger,
+		Notify:        notify.Send,
+		lastRepoPoll:  map[string]time.Time{},
+		configModTime: modTime,
 	}
 }
 
@@ -124,11 +133,41 @@ func (e *Engine) Watch(ctx context.Context, dryRun bool) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			e.reloadConfigIfChanged()
+
 			if _, err := e.PollOnce(ctx, dryRun, false); err != nil {
 				e.logf("poll error: %v\n", err)
 			}
 		}
 	}
+}
+
+func (e *Engine) reloadConfigIfChanged() {
+	info, err := os.Stat(config.Path(e.ConfigDir))
+	if err != nil || !info.ModTime().After(e.configModTime) {
+		return
+	}
+
+	next, loadErr := config.Load(e.ConfigDir)
+	if loadErr != nil {
+		e.logf("[config] reload failed: %v\n", loadErr)
+
+		return
+	}
+
+	if valErr := next.Validate(e.ConfigDir); valErr != nil {
+		e.logf("[config] reload skipped (invalid config): %v\n", valErr)
+
+		return
+	}
+
+	e.Config = next
+	e.configModTime = info.ModTime()
+	e.logf(
+		"[config] reloaded (%d watched repo(s), %d rule(s))\n",
+		len(e.WatchedRepos()),
+		len(next.Rules),
+	)
 }
 
 // PollOnce polls due repositories once, dispatches matching events, and persists state.
@@ -283,14 +322,8 @@ func (e *Engine) logf(format string, args ...any) {
 	_, _ = fmt.Fprintf(e.Logger, format, args...)
 }
 
-func (e *Engine) runRule(
-	ctx context.Context,
-	rule config.RuleConfig,
-	ev github.Event,
-	dryRun bool,
-) state.RunRecord {
-	started := time.Now()
-	rec := state.RunRecord{
+func newRunRecord(started time.Time, rule config.RuleConfig, ev github.Event) state.RunRecord {
+	return state.RunRecord{
 		ID:         fmt.Sprintf("run-%d", started.UnixNano()),
 		Rule:       rule.Name,
 		Repo:       ev.Repo,
@@ -306,6 +339,16 @@ func (e *Engine) runRule(
 		StartedAt:  started,
 		DurationMs: 0,
 	}
+}
+
+func (e *Engine) runRule(
+	ctx context.Context,
+	rule config.RuleConfig,
+	ev github.Event,
+	dryRun bool,
+) state.RunRecord {
+	started := time.Now()
+	rec := newRunRecord(started, rule, ev)
 
 	hCfg, ok := e.Config.Harnesses[rule.Harness]
 	if !ok {
@@ -327,6 +370,11 @@ func (e *Engine) runRule(
 	defer cleanup()
 
 	rec.WorkDir = workDir
+	repoCfg := e.Config.Repos[ev.Repo]
+
+	if !dryRun {
+		e.logf("[%s/%s] dispatching %s to %s...\n", ev.Repo, rule.Name, ev.Type, rule.Harness)
+	}
 
 	res, err := e.Runner.Run(ctx, harness.Request{
 		RuleName:    rule.Name,
@@ -335,6 +383,7 @@ func (e *Engine) runRule(
 		Event:       ev,
 		Prompt:      prompt,
 		WorkDir:     workDir,
+		BaseBranch:  repoCfg.BaseBranch,
 		DryRun:      dryRun,
 	})
 	rec.DurationMs = time.Since(started).Milliseconds()
@@ -516,7 +565,7 @@ func (e *Engine) repoDue(repo string, now time.Time) bool {
 		interval = rc.PollInterval.Duration
 	}
 
-	return now.Sub(last) >= interval
+	return now.Sub(last)+pollJitterTolerance >= interval
 }
 
 func (e *Engine) minPollInterval() time.Duration {

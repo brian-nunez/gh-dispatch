@@ -25,9 +25,10 @@ func TestDryRunBuildsExpectedCommands(t *testing.T) {
 			Model:    "gpt-5.4",
 			Worktree: new(true),
 		},
-		WorkDir: "/tmp/repo",
-		Prompt:  "Review PR #1",
-		DryRun:  true,
+		WorkDir:    "/tmp/repo",
+		BaseBranch: "main",
+		Prompt:     "Review PR #1",
+		DryRun:     true,
 	})
 	if err != nil {
 		t.Fatalf("t3code dry-run failed: %v", err)
@@ -36,7 +37,7 @@ func TestDryRunBuildsExpectedCommands(t *testing.T) {
 	joined := strings.Join(t3Res.Command, " ")
 	if !strings.Contains(
 		joined,
-		"t3 thread start --json --provider codex --model gpt-5.4 --worktree /tmp/repo -",
+		"t3 thread start --json --generate-title --provider codex --model gpt-5.4 --worktree main /tmp/repo -",
 	) {
 		t.Fatalf("unexpected t3code command: %s", joined)
 	}
