@@ -83,6 +83,31 @@ All GitHub Events API types are supported automatically by normalizing `<Name>Ev
 - Exact: `pull_request.opened`, `pull_request.ready_for_review`, `pull_request.synchronize`, `issues.opened`, `issue_comment.created`, `pull_request_review.submitted`, `pull_request_review_comment.created`, `push`, `release.published`, `create`, `delete`, `fork`, `watch.started`, `workflow_run.completed`, etc.
 - Wildcards: `pull_request.*`, `issues.*`, `workflow_run.*`, or `*` (all events).
 
+## Prompt Template Variables
+
+Prompts (`prompt` or `prompt_file`) are rendered with Go's `text/template` against the normalized GitHub event:
+
+| Variable | Description |
+| :--- | :--- |
+| `{{.Repo}}` | Repository slug (`owner/repo`) |
+| `{{.Number}}` | PR number, issue number, or workflow run number |
+| `{{.URL}}` | Web URL for the PR, issue, comment, commit, or workflow run |
+| `{{.Type}}` | Normalized event type (`pull_request.opened`, `issues.opened`, `push`, `workflow_run.completed`, etc.) |
+| `{{.Category}}` | Event category (`pull_request`, `issues`, `workflow_run`, etc.) |
+| `{{.Action}}` | Event action (`opened`, `ready_for_review`, `completed`, etc.) |
+| `{{.Author}}` | GitHub username of the actor |
+| `{{.HeadRef}}` | Head branch or tag name |
+| `{{.BaseRef}}` | Target/base branch name (for PRs) |
+| `{{.HeadSHA}}` | Commit SHA |
+| `{{.Conclusion}}` | Workflow conclusion (`failure`, `success`, etc.) or review state |
+| `{{.Labels}}` | Slice of label names |
+| `{{.IsDraft}}` | Boolean draft flag |
+| `{{.IsBot}}` | Boolean bot actor flag |
+| `{{.ID}}` | Normalized event ID (`evt:...`, `wfr:...`, `trigger:...`) |
+| `{{.RawType}}` | Raw GitHub event type (`PullRequestEvent`, etc.) |
+| `{{.Title}}` | PR, issue, release, or workflow title *(treat as untrusted data)* |
+| `{{.CreatedAt}}` | Event timestamp (`time.Time`) |
+
 ## CLI Commands
 
 - `gh-dispatch init [--force]`
