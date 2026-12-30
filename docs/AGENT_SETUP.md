@@ -251,6 +251,12 @@ Check that `"ok": true` and `"matched"` equals the expected number of rules. To 
   # Optional: target a specific rule or preview with --dry-run
   gh-dispatch --json trigger --repo owner/repo --pr 42 --rule pr-review --dry-run
   ```
+- **Check open reviewed PRs and newly merged/closed PRs** (reports merged/closed PRs once, then acknowledges them so they aren't repeated):
+  ```bash
+  gh-dispatch --json reviews
+  # Optional: inspect without acknowledging (--peek) or include previously acknowledged PRs (--all)
+  gh-dispatch --json reviews --peek
+  ```
 - **Inspect past runs and native session resume commands:**
   ```bash
   gh-dispatch --json history --limit 20

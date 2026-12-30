@@ -20,28 +20,31 @@ const (
 
 // RunRecord captures the outcome of dispatching a single event to a harness.
 type RunRecord struct {
-	ID         string    `json:"id"`
-	Rule       string    `json:"rule"`
-	Repo       string    `json:"repo"`
-	EventID    string    `json:"event_id"`
-	EventType  string    `json:"event_type"`
-	EventURL   string    `json:"event_url,omitempty"`
-	Harness    string    `json:"harness"`
-	SessionID  string    `json:"session_id,omitempty"`
-	ResumeCmd  string    `json:"resume_cmd,omitempty"`
-	WorkDir    string    `json:"work_dir,omitempty"`
-	Status     string    `json:"status"`
-	Error      string    `json:"error,omitempty"`
-	StartedAt  time.Time `json:"started_at"`
-	DurationMs int64     `json:"duration_ms"`
+	ID          string    `json:"id"`
+	Rule        string    `json:"rule"`
+	Repo        string    `json:"repo"`
+	EventID     string    `json:"event_id"`
+	EventType   string    `json:"event_type"`
+	EventNumber int       `json:"event_number,omitempty"`
+	EventURL    string    `json:"event_url,omitempty"`
+	HeadSHA     string    `json:"head_sha,omitempty"`
+	Harness     string    `json:"harness"`
+	SessionID   string    `json:"session_id,omitempty"`
+	ResumeCmd   string    `json:"resume_cmd,omitempty"`
+	WorkDir     string    `json:"work_dir,omitempty"`
+	Status      string    `json:"status"`
+	Error       string    `json:"error,omitempty"`
+	StartedAt   time.Time `json:"started_at"`
+	DurationMs  int64     `json:"duration_ms"`
 }
 
 type persistedState struct {
-	ETags       map[string]string   `json:"etags"`
-	Initialized map[string]bool     `json:"initialized"`
-	Seen        map[string][]string `json:"seen"`
-	Runs        []RunRecord         `json:"runs"`
-	LastPollAt  time.Time           `json:"last_poll_at"`
+	ETags           map[string]string   `json:"etags"`
+	Initialized     map[string]bool     `json:"initialized"`
+	Seen            map[string][]string `json:"seen"`
+	AcknowledgedPRs map[string]string   `json:"acknowledged_prs,omitempty"`
+	Runs            []RunRecord         `json:"runs"`
+	LastPollAt      time.Time           `json:"last_poll_at"`
 }
 
 // Store provides thread-safe, atomic JSON persistence for poller state.
@@ -61,11 +64,12 @@ func Open(stateDir string) (*Store, error) {
 		mu:   sync.Mutex{},
 		path: filepath.Join(stateDir, "state.json"),
 		data: persistedState{
-			ETags:       map[string]string{},
-			Initialized: map[string]bool{},
-			Seen:        map[string][]string{},
-			Runs:        nil,
-			LastPollAt:  time.Time{},
+			ETags:           map[string]string{},
+			Initialized:     map[string]bool{},
+			Seen:            map[string][]string{},
+			AcknowledgedPRs: map[string]string{},
+			Runs:            nil,
+			LastPollAt:      time.Time{},
 		},
 	}
 
@@ -78,25 +82,35 @@ func Open(stateDir string) (*Store, error) {
 		return nil, fmt.Errorf("read state %s: %w", s.path, err)
 	}
 
-	if len(raw) > 0 {
-		if unmarshalErr := json.Unmarshal(raw, &s.data); unmarshalErr != nil {
-			return nil, fmt.Errorf("parse state %s: %w", s.path, unmarshalErr)
-		}
-
-		if s.data.ETags == nil {
-			s.data.ETags = map[string]string{}
-		}
-
-		if s.data.Initialized == nil {
-			s.data.Initialized = map[string]bool{}
-		}
-
-		if s.data.Seen == nil {
-			s.data.Seen = map[string][]string{}
-		}
+	if len(raw) == 0 {
+		return s, nil
 	}
 
+	if unmarshalErr := json.Unmarshal(raw, &s.data); unmarshalErr != nil {
+		return nil, fmt.Errorf("parse state %s: %w", s.path, unmarshalErr)
+	}
+
+	s.ensureMaps()
+
 	return s, nil
+}
+
+func (s *Store) ensureMaps() {
+	if s.data.ETags == nil {
+		s.data.ETags = map[string]string{}
+	}
+
+	if s.data.Initialized == nil {
+		s.data.Initialized = map[string]bool{}
+	}
+
+	if s.data.Seen == nil {
+		s.data.Seen = map[string][]string{}
+	}
+
+	if s.data.AcknowledgedPRs == nil {
+		s.data.AcknowledgedPRs = map[string]string{}
+	}
 }
 
 // ETag returns the stored ETag for key.
@@ -164,10 +178,37 @@ func (s *Store) RecordRun(rec RunRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if rec.Repo != "" && rec.EventNumber > 0 {
+		delete(s.data.AcknowledgedPRs, PRKey(rec.Repo, rec.EventNumber))
+	}
+
 	s.data.Runs = append(s.data.Runs, rec)
 	if len(s.data.Runs) > maxRunHistory {
 		s.data.Runs = s.data.Runs[len(s.data.Runs)-maxRunHistory:]
 	}
+}
+
+// PRKey returns the canonical lookup key for a pull request ("owner/repo#N").
+func PRKey(repo string, number int) string {
+	return fmt.Sprintf("%s#%d", repo, number)
+}
+
+// IsPRAcknowledged reports whether a completed PR has already been reported and acknowledged.
+func (s *Store) IsPRAcknowledged(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, ok := s.data.AcknowledgedPRs[key]
+
+	return ok
+}
+
+// AcknowledgePR marks a merged or closed PR as reported so it is omitted from future review catchups.
+func (s *Store) AcknowledgePR(key, prState string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.data.AcknowledgedPRs[key] = prState
 }
 
 // RecentRuns returns up to limit most recent runs in reverse chronological order.

@@ -347,20 +347,22 @@ func (e *Engine) logf(format string, args ...any) {
 
 func newRunRecord(started time.Time, rule config.RuleConfig, ev github.Event) state.RunRecord {
 	return state.RunRecord{
-		ID:         fmt.Sprintf("run-%d", started.UnixNano()),
-		Rule:       rule.Name,
-		Repo:       ev.Repo,
-		EventID:    ev.ID,
-		EventType:  ev.Type,
-		EventURL:   ev.URL,
-		Harness:    rule.Harness,
-		SessionID:  "",
-		ResumeCmd:  "",
-		WorkDir:    "",
-		Status:     "",
-		Error:      "",
-		StartedAt:  started,
-		DurationMs: 0,
+		ID:          fmt.Sprintf("run-%d", started.UnixNano()),
+		Rule:        rule.Name,
+		Repo:        ev.Repo,
+		EventID:     ev.ID,
+		EventType:   ev.Type,
+		EventNumber: ev.Number,
+		EventURL:    ev.URL,
+		HeadSHA:     ev.HeadSHA,
+		Harness:     rule.Harness,
+		SessionID:   "",
+		ResumeCmd:   "",
+		WorkDir:     "",
+		Status:      "",
+		Error:       "",
+		StartedAt:   started,
+		DurationMs:  0,
 	}
 }
 

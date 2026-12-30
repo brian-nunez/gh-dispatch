@@ -136,6 +136,7 @@ func (a *App) dispatch(sub string, subArgs []string) error {
 		"poll":        a.cmdPoll,
 		"watch":       a.cmdWatch,
 		"status":      a.cmdStatus,
+		"reviews":     a.cmdReviews,
 		"history":     a.cmdHistory,
 		"service":     a.cmdService,
 	}
@@ -266,6 +267,7 @@ Execution & Operations:
   poll       Run a single poll pass across all watched repos
   watch      Run the foreground polling loop (SIGINT/SIGTERM to stop)
   status     Show config summary, last poll time, and user service status
+  reviews    Show open reviewed PRs and report newly merged/closed PRs once
   history    Show recent dispatched agent runs and their resume commands
   service    Install, uninstall, or inspect user background service (macOS launchd / Linux systemd --user)
 

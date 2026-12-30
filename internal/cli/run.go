@@ -394,6 +394,85 @@ func (a *App) cmdStatus(args []string) error {
 	return nil
 }
 
+func (a *App) cmdReviews(args []string) error {
+	fs := flag.NewFlagSet("reviews", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	includeAll := fs.Bool("all", false, "Include previously acknowledged merged/closed PRs")
+	peek := fs.Bool("peek", false, "Inspect without acknowledging newly merged/closed PRs")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse reviews flags: %w", err)
+	}
+
+	_, store, client, err := a.buildEngine()
+	if err != nil {
+		return err
+	}
+
+	summary, err := engine.CollectReviews(
+		context.Background(),
+		store,
+		client,
+		engine.ReviewOptions{IncludeAll: *includeAll, Peek: *peek},
+	)
+	if err != nil {
+		return fmt.Errorf("collect reviews: %w", err)
+	}
+
+	if a.JSON {
+		return a.emitJSON(summary)
+	}
+
+	a.printReviewSummary(summary)
+
+	return nil
+}
+
+func (a *App) printReviewSummary(summary engine.ReviewSummary) {
+	if len(summary.Open) == 0 && len(summary.Completed) == 0 {
+		a.println("No open or newly completed PR reviews.")
+
+		return
+	}
+
+	if len(summary.Open) > 0 {
+		a.printf("Open PRs (%d):\n", len(summary.Open))
+
+		for _, item := range summary.Open {
+			staleTag := ""
+			if item.Stale {
+				staleTag = " [STALE]"
+			}
+
+			a.printf(
+				"  %s#%d  [%s%s]  run=%s  reviews=%d  last=%s  resume=%q\n",
+				item.Repo,
+				item.Number,
+				item.PRState,
+				staleTag,
+				item.RunStatus,
+				item.ReviewCount,
+				item.LastReviewAt.Format(time.RFC3339),
+				item.ResumeCmd,
+			)
+		}
+	}
+
+	if len(summary.Completed) > 0 {
+		a.printf("Completed since last check (%d):\n", len(summary.Completed))
+
+		for _, item := range summary.Completed {
+			a.printf(
+				"  %s#%d  [%s]  %s\n",
+				item.Repo,
+				item.Number,
+				strings.ToUpper(item.PRState),
+				item.URL,
+			)
+		}
+	}
+}
+
 func (a *App) cmdHistory(args []string) error {
 	fs := flag.NewFlagSet("history", flag.ContinueOnError)
 	fs.SetOutput(a.Err)

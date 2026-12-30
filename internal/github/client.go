@@ -164,6 +164,80 @@ func (c *Client) PollWorkflowRuns(ctx context.Context, repo, etag string) (PollR
 	return PollResult{Events: events, ETag: newETag, NotModified: false}, nil
 }
 
+// PullRequestStatus captures the live GitHub state of a pull request.
+type PullRequestStatus struct {
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	State   string `json:"state"` // "open" | "merged" | "closed"
+	IsDraft bool   `json:"is_draft"`
+	HeadRef string `json:"head_ref"`
+	BaseRef string `json:"base_ref"`
+	HeadSHA string `json:"head_sha"`
+	Author  string `json:"author"`
+}
+
+// FetchPullRequestStatus queries GitHub for the live open/merged/closed status of a PR.
+func (c *Client) FetchPullRequestStatus(
+	ctx context.Context,
+	repo string,
+	number int,
+) (PullRequestStatus, error) {
+	url := fmt.Sprintf("%s/repos/%s/pulls/%d", c.BaseURL, repo, number)
+
+	body, _, _, err := c.get(ctx, url, "")
+	if err != nil {
+		return PullRequestStatus{}, err
+	}
+
+	var pr map[string]any
+	if unmarshalErr := json.Unmarshal(body, &pr); unmarshalErr != nil {
+		return PullRequestStatus{}, fmt.Errorf(
+			"decode pull request %s#%d: %w",
+			repo,
+			number,
+			unmarshalErr,
+		)
+	}
+
+	liveState := strings.ToLower(strField(pr, "state"))
+	if boolField(pr, "merged") || strField(pr, "merged_at") != "" {
+		liveState = "merged"
+	}
+
+	if liveState == "" {
+		liveState = "unknown"
+	}
+
+	var headRef, headSHA, baseRef, author string
+	if head := mapField(pr, "head"); head != nil {
+		headRef = strField(head, "ref")
+		headSHA = strField(head, "sha")
+	}
+
+	if base := mapField(pr, "base"); base != nil {
+		baseRef = strField(base, "ref")
+	}
+
+	if user := mapField(pr, "user"); user != nil {
+		author = strField(user, "login")
+	}
+
+	return PullRequestStatus{
+		Repo:    repo,
+		Number:  number,
+		Title:   strField(pr, "title"),
+		URL:     strField(pr, "html_url"),
+		State:   liveState,
+		IsDraft: boolField(pr, "draft"),
+		HeadRef: headRef,
+		BaseRef: baseRef,
+		HeadSHA: headSHA,
+		Author:  author,
+	}, nil
+}
+
 // FetchPullRequest loads real PR metadata from GitHub and builds a trigger Event.
 func (c *Client) FetchPullRequest(
 	ctx context.Context,
