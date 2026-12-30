@@ -17,7 +17,7 @@ const modulePrefix = "github.com/brian-nunez/gh-dispatch/"
 // allowedInternalImports locks the exact internal package dependency DAG.
 // Any new package must be registered here explicitly.
 var allowedInternalImports = map[string][]string{
-	"cmd/gh-dispatch": {"internal/cli"},
+	".": {"internal/cli"},
 	"internal/cli": {
 		"internal/config",
 		"internal/engine",
@@ -224,7 +224,7 @@ func TestCoreHasNoUserIO(t *testing.T) {
 	root := repoRoot(t)
 	walkGoFiles(t, root, false, func(relPath string, fset *token.FileSet, f *ast.File) {
 		pkgDir := filepath.ToSlash(filepath.Dir(relPath))
-		if pkgDir == "cmd/gh-dispatch" || pkgDir == "internal/cli" {
+		if pkgDir == "." || pkgDir == "internal/cli" {
 			return
 		}
 

@@ -12,9 +12,11 @@
 ## Build & Install
 
 ```bash
-go build -o gh-dispatch ./cmd/gh-dispatch
-# Or install directly into $GOPATH/bin:
-go install ./cmd/gh-dispatch
+go install github.com/brian-nunez/gh-dispatch@latest
+# Or from a local clone:
+go install .
+# Or build a local binary:
+go build -o gh-dispatch .
 ```
 
 ## Quickstart

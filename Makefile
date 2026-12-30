@@ -26,6 +26,6 @@ test:
 	@go test -race ./...
 
 build:
-	@go build -o gh-dispatch ./cmd/gh-dispatch
+	@go build -o gh-dispatch .
 
 check: fmt-check vet tidy-check lint test

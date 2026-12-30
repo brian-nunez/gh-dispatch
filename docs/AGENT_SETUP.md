@@ -23,10 +23,12 @@ for bin in t3 codex copilot claude; do
 done
 ```
 
-If `gh-dispatch` is not installed yet from this repository:
+If `gh-dispatch` is not installed yet:
 
 ```bash
-go install ./cmd/gh-dispatch
+go install github.com/brian-nunez/gh-dispatch@latest
+# Or from a local checkout:
+go install .
 ```
 
 ---
