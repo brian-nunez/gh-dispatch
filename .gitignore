@@ -1,2 +1,4 @@
 /.tools/
 /gh-dispatch
+/dist/
+.github/release/node_modules/

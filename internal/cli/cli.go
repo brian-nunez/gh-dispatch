@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/brian-nunez/gh-dispatch/internal/config"
 )
+
+// Version is set at build time via -ldflags or inferred from Go build info.
+var Version = "dev"
 
 const (
 	exitOK           = 0
@@ -104,6 +108,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	if rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help" {
 		printRootUsage(stdout)
+
+		return exitOK
+	}
+
+	if rest[0] == "version" || rest[0] == "-v" || rest[0] == "--version" {
+		app.println(resolvedVersion())
 
 		return exitOK
 	}
@@ -275,6 +285,19 @@ Environment:
   GH_DISPATCH_CONFIG_DIR   Override default config directory (%s)
   GH_DISPATCH_STATE_DIR    Override default state directory (%s)
 `, config.DefaultConfigDir(), config.DefaultStateDir())
+}
+
+func resolvedVersion() string {
+	if Version != "" && Version != "dev" {
+		return Version
+	}
+
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" &&
+		info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+
+	return "dev"
 }
 
 func readStdinAll() (string, error) {
