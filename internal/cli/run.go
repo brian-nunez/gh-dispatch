@@ -401,6 +401,47 @@ func (a *App) cmdStatus(args []string) error {
 	return nil
 }
 
+func (a *App) cmdStats(args []string) error {
+	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	since := fs.Duration("since", 0, "Only include runs within this duration (e.g. 24h, 168h)")
+	repo := fs.String("repo", "", "Filter stats to a specific repo (owner/repo)")
+	harnessName := fs.String("harness", "", "Filter stats to a specific harness")
+	ruleName := fs.String("rule", "", "Filter stats to a specific rule")
+	includeDryRun := fs.Bool("include-dry-run", false, "Include dry-run records in totals")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse stats flags: %w", err)
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+
+	report := engine.BuildStats(store, engine.StatsOptions{
+		Since:         *since,
+		Repo:          *repo,
+		Harness:       *harnessName,
+		Rule:          *ruleName,
+		IncludeDryRun: *includeDryRun,
+		Now:           time.Now(),
+	})
+
+	if a.JSON {
+		return a.emitJSON(report)
+	}
+
+	engine.RenderStats(a.Out, report)
+
+	return nil
+}
+
 func (a *App) cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(a.Err)

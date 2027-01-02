@@ -154,6 +154,7 @@ func (a *App) dispatch(sub string, subArgs []string) error {
 		"watch":       a.cmdWatch,
 		"status":      a.cmdStatus,
 		"top":         a.cmdTop,
+		"stats":       a.cmdStats,
 		"doctor":      a.cmdDoctor,
 		"gc":          a.cmdGC,
 		"reviews":     a.cmdReviews,
@@ -289,6 +290,7 @@ Execution & Operations:
   watch      Run the foreground polling loop (SIGINT/SIGTERM to stop)
   status     Show config summary, last poll time, and user service status
   top        Live terminal dashboard of watched repos, 304 hit rate, active runs, and recent runs
+  stats      Show per-harness and per-rule latency, error rate, token usage, cost, and verdicts
   doctor     Verify config, GitHub auth/rate-limit, harness binaries, repos, and service
   gc         Clean orphaned worktrees, git metadata, stale logs, temp files, and zombie runs
   reviews    Show open reviewed PRs and report newly merged/closed PRs once

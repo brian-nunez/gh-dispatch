@@ -35,23 +35,32 @@ type RepoPollStat struct {
 
 // RunRecord captures the outcome of dispatching a single event to a harness.
 type RunRecord struct {
-	ID          string    `json:"id"`
-	Rule        string    `json:"rule"`
-	Repo        string    `json:"repo"`
-	EventID     string    `json:"event_id"`
-	EventType   string    `json:"event_type"`
-	EventNumber int       `json:"event_number,omitempty"`
-	EventURL    string    `json:"event_url,omitempty"`
-	HeadSHA     string    `json:"head_sha,omitempty"`
-	Harness     string    `json:"harness"`
-	SessionID   string    `json:"session_id,omitempty"`
-	ResumeCmd   string    `json:"resume_cmd,omitempty"`
-	WorkDir     string    `json:"work_dir,omitempty"`
-	LogPath     string    `json:"log_path,omitempty"`
-	Status      string    `json:"status"`
-	Error       string    `json:"error,omitempty"`
-	StartedAt   time.Time `json:"started_at"`
-	DurationMs  int64     `json:"duration_ms"`
+	ID             string    `json:"id"`
+	Rule           string    `json:"rule"`
+	Repo           string    `json:"repo"`
+	EventID        string    `json:"event_id"`
+	EventType      string    `json:"event_type"`
+	EventNumber    int       `json:"event_number,omitempty"`
+	EventURL       string    `json:"event_url,omitempty"`
+	HeadSHA        string    `json:"head_sha,omitempty"`
+	Harness        string    `json:"harness"`
+	SessionID      string    `json:"session_id,omitempty"`
+	ResumeCmd      string    `json:"resume_cmd,omitempty"`
+	WorkDir        string    `json:"work_dir,omitempty"`
+	LogPath        string    `json:"log_path,omitempty"`
+	Status         string    `json:"status"`
+	Error          string    `json:"error,omitempty"`
+	InputTokens    int64     `json:"input_tokens,omitempty"`
+	OutputTokens   int64     `json:"output_tokens,omitempty"`
+	CachedTokens   int64     `json:"cached_tokens,omitempty"`
+	TotalTokens    int64     `json:"total_tokens,omitempty"`
+	CostUSD        float64   `json:"cost_usd,omitempty"`
+	Verdict        string    `json:"verdict,omitempty"`
+	Blockers       int       `json:"blockers,omitempty"`
+	Warnings       int       `json:"warnings,omitempty"`
+	VerdictSummary string    `json:"verdict_summary,omitempty"`
+	StartedAt      time.Time `json:"started_at"`
+	DurationMs     int64     `json:"duration_ms"`
 }
 
 type persistedState struct {
