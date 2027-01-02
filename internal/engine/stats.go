@@ -68,11 +68,12 @@ type StatsGroup struct {
 
 // StatsReport summarizes overall performance/cost telemetry plus per-harness and per-rule breakdowns.
 type StatsReport struct {
-	GeneratedAt time.Time    `json:"generated_at"`
-	Window      string       `json:"window"`
-	Overall     StatsGroup   `json:"overall"`
-	ByHarness   []StatsGroup `json:"by_harness"`
-	ByRule      []StatsGroup `json:"by_rule"`
+	GeneratedAt time.Time               `json:"generated_at"`
+	Window      string                  `json:"window"`
+	Overall     StatsGroup              `json:"overall"`
+	ByHarness   []StatsGroup            `json:"by_harness"`
+	ByRule      []StatsGroup            `json:"by_rule"`
+	T3Usage     *harness.T3UsageSummary `json:"t3_usage,omitempty"`
 }
 
 type statsAccumulator struct {
@@ -239,6 +240,7 @@ func BuildStats(store *state.Store, opts StatsOptions) StatsReport {
 		Overall:     overall.finalize(),
 		ByHarness:   finalizeGroups(byHarness),
 		ByRule:      finalizeGroups(byRule),
+		T3Usage:     nil,
 	}
 }
 
@@ -415,6 +417,52 @@ func RenderStats(w io.Writer, report StatsReport) {
 
 	renderStatsTable(w, "By Harness", "HARNESS", report.ByHarness)
 	renderStatsTable(w, "By Rule", "RULE", report.ByRule)
+	renderT3UsageSection(w, report.T3Usage)
+}
+
+func renderT3UsageSection(w io.Writer, u *harness.T3UsageSummary) {
+	if u == nil || len(u.Buckets) == 0 {
+		return
+	}
+
+	_, _ = fmt.Fprintf(
+		w,
+		"\nT3 Code Local Usage (%s..%s, all local sessions)  |  Total: %s (cached: %s, out: %s)  |  Est. Cost: $%.2f (saved $%.2f)\n",
+		u.SinceDay,
+		u.UntilDay,
+		formatTokenCount(u.TotalTokens),
+		formatTokenCount(u.CachedTokens),
+		formatTokenCount(u.OutputTokens),
+		u.CostUSD,
+		u.CacheSavingsUSD,
+	)
+	_, _ = fmt.Fprintf(
+		w,
+		"  %-10s  %-14s  %-20s  %9s  %9s  %9s  %9s  %8s\n",
+		"DAY",
+		"PROVIDER",
+		"MODEL",
+		"INPUT",
+		"CACHED",
+		"OUTPUT",
+		"EST COST",
+		"SESSIONS",
+	)
+
+	for _, b := range u.Buckets {
+		_, _ = fmt.Fprintf(
+			w,
+			"  %-10s  %-14s  %-20s  %9s  %9s  %9s  $%8.2f  %8d\n",
+			b.Day,
+			b.Provider,
+			b.Model,
+			formatTokenCount(b.UncachedInputTokens),
+			formatTokenCount(b.CachedInputTokens+b.CacheCreationTokens),
+			formatTokenCount(b.OutputTokens+b.ReasoningTokens),
+			b.CostUSD,
+			b.Sessions,
+		)
+	}
 }
 
 func renderStatsTable(w io.Writer, title, nameCol string, groups []StatsGroup) {

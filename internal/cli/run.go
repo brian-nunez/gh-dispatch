@@ -429,6 +429,8 @@ func (a *App) cmdStats(args []string) error {
 		return fmt.Errorf("open state store: %w", err)
 	}
 
+	now := time.Now()
+
 	if !*noSync {
 		engine.SyncT3Telemetry(context.Background(), cfg, store, nil)
 	}
@@ -439,8 +441,19 @@ func (a *App) cmdStats(args []string) error {
 		Harness:       *harnessName,
 		Rule:          *ruleName,
 		IncludeDryRun: *includeDryRun,
-		Now:           time.Now(),
+		Now:           now,
 	})
+
+	if !*noSync {
+		sinceDay, untilDay := t3UsageWindow(now, *since)
+		if t3u, t3Err := harness.FetchT3Usage(
+			context.Background(),
+			sinceDay,
+			untilDay,
+		); t3Err == nil && len(t3u.Buckets) > 0 {
+			report.T3Usage = &t3u
+		}
+	}
 
 	if a.JSON {
 		return a.emitJSON(report)
@@ -449,6 +462,17 @@ func (a *App) cmdStats(args []string) error {
 	engine.RenderStats(a.Out, report)
 
 	return nil
+}
+
+func t3UsageWindow(now time.Time, since time.Duration) (string, string) {
+	utcNow := now.UTC()
+	untilDay := utcNow.Format("2006-01-02")
+
+	if since > 0 {
+		return utcNow.Add(-since).Format("2006-01-02"), untilDay
+	}
+
+	return untilDay, untilDay
 }
 
 func (a *App) cmdDoctor(args []string) error {

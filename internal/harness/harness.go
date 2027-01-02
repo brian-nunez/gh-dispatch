@@ -101,6 +101,131 @@ func BinaryName(h config.HarnessConfig) string {
 	}
 }
 
+// T3UsageBucket summarizes daily provider/model token and cost totals from `t3 usage tokens`.
+type T3UsageBucket struct {
+	Day                 string  `json:"day"`
+	Provider            string  `json:"provider"`
+	Model               string  `json:"model"`
+	UncachedInputTokens int64   `json:"uncached_input_tokens"`
+	CachedInputTokens   int64   `json:"cached_input_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	ReasoningTokens     int64   `json:"reasoning_tokens"`
+	TotalTokens         int64   `json:"total_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	CacheSavingsUSD     float64 `json:"cache_savings_usd"`
+	Sessions            int     `json:"sessions"`
+}
+
+// T3UsageSummary aggregates local T3 Code token usage and estimated API-equivalent cost.
+type T3UsageSummary struct {
+	SinceDay        string          `json:"since_day"`
+	UntilDay        string          `json:"until_day"`
+	TotalTokens     int64           `json:"total_tokens"`
+	CachedTokens    int64           `json:"cached_tokens"`
+	OutputTokens    int64           `json:"output_tokens"`
+	ReasoningTokens int64           `json:"reasoning_tokens"`
+	CostUSD         float64         `json:"cost_usd"`
+	CacheSavingsUSD float64         `json:"cache_savings_usd"`
+	Buckets         []T3UsageBucket `json:"buckets"`
+}
+
+// FetchT3Usage queries `t3 usage tokens --since <sinceDay> --until <untilDay>` on the local server.
+func FetchT3Usage(ctx context.Context, sinceDay, untilDay string) (T3UsageSummary, error) {
+	args := []string{"usage", "tokens"}
+	if sinceDay != "" {
+		args = append(args, "--since", sinceDay)
+	}
+
+	if untilDay != "" {
+		args = append(args, "--until", untilDay)
+	}
+
+	out, _, err := execWithStdin(ctx, "", nil, "", "t3", args...)
+	if err != nil {
+		return T3UsageSummary{}, err
+	}
+
+	return ParseT3Usage(out)
+}
+
+type rawT3UsageBucket struct {
+	Day      string `json:"day"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Totals   struct {
+		UncachedInputTokens int64 `json:"uncachedInputTokens"`
+		CachedInputTokens   int64 `json:"cachedInputTokens"`
+		CacheCreationTokens int64 `json:"cacheCreationTokens"`
+		OutputTokens        int64 `json:"outputTokens"`
+		ReasoningTokens     int64 `json:"reasoningTokens"`
+	} `json:"totals"`
+	CostUSD         float64 `json:"costUsd"`
+	CacheSavingsUSD float64 `json:"cacheSavingsUsd"`
+	Sessions        int     `json:"sessions"`
+}
+
+// ParseT3Usage parses JSON output from `t3 usage tokens`.
+func ParseT3Usage(raw string) (T3UsageSummary, error) {
+	var payload struct {
+		SinceDay string             `json:"sinceDay"`
+		UntilDay string             `json:"untilDay"`
+		Buckets  []rawT3UsageBucket `json:"buckets"`
+	}
+
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return T3UsageSummary{}, fmt.Errorf("decode t3 usage tokens: %w", err)
+	}
+
+	summary := T3UsageSummary{
+		SinceDay:        payload.SinceDay,
+		UntilDay:        payload.UntilDay,
+		TotalTokens:     0,
+		CachedTokens:    0,
+		OutputTokens:    0,
+		ReasoningTokens: 0,
+		CostUSD:         0,
+		CacheSavingsUSD: 0,
+		Buckets:         make([]T3UsageBucket, 0, len(payload.Buckets)),
+	}
+
+	for _, b := range payload.Buckets {
+		bucket := toT3UsageBucket(b)
+		summary.Buckets = append(summary.Buckets, bucket)
+		summary.TotalTokens += bucket.TotalTokens
+		summary.CachedTokens += bucket.CachedInputTokens + bucket.CacheCreationTokens
+		summary.OutputTokens += bucket.OutputTokens
+		summary.ReasoningTokens += bucket.ReasoningTokens
+		summary.CostUSD += bucket.CostUSD
+		summary.CacheSavingsUSD += bucket.CacheSavingsUSD
+	}
+
+	return summary, nil
+}
+
+func toT3UsageBucket(b rawT3UsageBucket) T3UsageBucket {
+	total := b.Totals.UncachedInputTokens +
+		b.Totals.CachedInputTokens +
+		b.Totals.CacheCreationTokens +
+		b.Totals.OutputTokens +
+		b.Totals.ReasoningTokens
+
+	return T3UsageBucket{
+		Day:                 b.Day,
+		Provider:            b.Provider,
+		Model:               b.Model,
+		UncachedInputTokens: b.Totals.UncachedInputTokens,
+		CachedInputTokens:   b.Totals.CachedInputTokens,
+		CacheCreationTokens: b.Totals.CacheCreationTokens,
+		OutputTokens:        b.Totals.OutputTokens,
+		ReasoningTokens:     b.Totals.ReasoningTokens,
+		TotalTokens:         total,
+		CostUSD:             b.CostUSD,
+		CacheSavingsUSD:     b.CacheSavingsUSD,
+		Sessions:            b.Sessions,
+	}
+}
+
 // T3ThreadTelemetry holds asynchronous completion metadata fetched via `t3 thread show --json`.
 type T3ThreadTelemetry struct {
 	Status     string

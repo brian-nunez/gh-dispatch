@@ -90,3 +90,22 @@ func TestParseT3ThreadShow(t *testing.T) {
 		t.Fatalf("unexpected thread verdict: %+v", tel.Verdict)
 	}
 }
+
+func TestParseT3Usage(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"sinceDay":"2027-01-02","untilDay":"2027-01-02","buckets":[` +
+		`{"day":"2027-01-02","provider":"antigravity","model":"gemini-4-neon",` +
+		`"totals":{"uncachedInputTokens":1000,"cachedInputTokens":5000,"cacheCreationTokens":0,"outputTokens":200,"reasoningTokens":50},` +
+		`"costUsd":1.25,"cacheSavingsUsd":4.50,"sessions":3}]}`
+
+	u, err := harness.ParseT3Usage(raw)
+	if err != nil {
+		t.Fatalf("ParseT3Usage failed: %v", err)
+	}
+
+	if u.TotalTokens != 6250 || u.CachedTokens != 5000 || u.CostUSD != 1.25 ||
+		u.CacheSavingsUSD != 4.50 || len(u.Buckets) != 1 {
+		t.Fatalf("unexpected T3 usage summary: %+v", u)
+	}
+}
