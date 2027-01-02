@@ -124,6 +124,12 @@ type RepoConfig struct {
 	Path         string   `json:"path,omitempty"         yaml:"path,omitempty"`
 	PollInterval Duration `json:"poll_interval,omitzero" yaml:"poll_interval,omitempty"`
 	BaseBranch   string   `json:"base_branch,omitempty"  yaml:"base_branch,omitempty"`
+	FetchPR      *bool    `json:"fetch_pr,omitempty"     yaml:"fetch_pr,omitempty"`
+}
+
+// FetchPREnabled reports whether PR worktrees should fetch and check out the PR head (default true).
+func (r RepoConfig) FetchPREnabled() bool {
+	return r.FetchPR == nil || *r.FetchPR
 }
 
 // HarnessConfig defines a reusable target harness profile.
@@ -152,14 +158,16 @@ func (h HarnessConfig) WorktreeEnabled() bool {
 
 // RuleConfig connects GitHub events and filters to a harness and prompt.
 type RuleConfig struct {
-	Name       string       `json:"name"                  yaml:"name"`
-	Enabled    *bool        `json:"enabled,omitempty"     yaml:"enabled,omitempty"`
-	Repos      []string     `json:"repos"                 yaml:"repos"`
-	Events     []string     `json:"events"                yaml:"events"`
-	Filters    FilterConfig `json:"filters,omitzero"      yaml:"filters,omitempty"`
-	Harness    string       `json:"harness"               yaml:"harness"`
-	Prompt     string       `json:"prompt,omitempty"      yaml:"prompt,omitempty"`
-	PromptFile string       `json:"prompt_file,omitempty" yaml:"prompt_file,omitempty"`
+	Name        string       `json:"name"                    yaml:"name"`
+	Enabled     *bool        `json:"enabled,omitempty"       yaml:"enabled,omitempty"`
+	Repos       []string     `json:"repos"                   yaml:"repos"`
+	Events      []string     `json:"events"                  yaml:"events"`
+	Filters     FilterConfig `json:"filters,omitzero"        yaml:"filters,omitempty"`
+	Harness     string       `json:"harness"                 yaml:"harness"`
+	Prompt      string       `json:"prompt,omitempty"        yaml:"prompt,omitempty"`
+	PromptFile  string       `json:"prompt_file,omitempty"   yaml:"prompt_file,omitempty"`
+	DedupeBySHA bool         `json:"dedupe_by_sha,omitempty" yaml:"dedupe_by_sha,omitempty"`
+	Cooldown    Duration     `json:"cooldown,omitzero"       yaml:"cooldown,omitempty"`
 }
 
 // IsEnabled reports whether the rule is active (default true).

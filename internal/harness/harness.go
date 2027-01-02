@@ -26,6 +26,9 @@ const (
 	maxWebhookRespBytes   = 1 << 20
 	maxErrorOutputSnippet = 400
 	codexMatchGroups      = 2
+	harnessTypeCodex      = "codex"
+	harnessTypeCopilot    = "copilot"
+	harnessTypeClaude     = "claude"
 )
 
 var (
@@ -73,6 +76,38 @@ func NewDispatcher() *Dispatcher {
 	}
 }
 
+// BinaryName returns the executable binary required by harness h, or "" for non-CLI harnesses.
+func BinaryName(h config.HarnessConfig) string {
+	switch h.Type {
+	case "t3code":
+		return "t3"
+	case harnessTypeCodex:
+		return harnessTypeCodex
+	case harnessTypeCopilot:
+		return harnessTypeCopilot
+	case harnessTypeClaude:
+		return harnessTypeClaude
+	case "command":
+		if len(h.Argv) > 0 {
+			return h.Argv[0]
+		}
+
+		return ""
+	default:
+		return ""
+	}
+}
+
+// LookPath resolves a harness executable on PATH.
+func LookPath(bin string) (string, error) {
+	p, err := exec.LookPath(bin)
+	if err != nil {
+		return "", fmt.Errorf("lookup binary %q: %w", bin, err)
+	}
+
+	return p, nil
+}
+
 // Run dispatches req to the configured harness with timeout enforcement.
 func (d *Dispatcher) Run(ctx context.Context, req Request) (Result, error) {
 	timeout := req.Harness.Timeout.Duration
@@ -86,11 +121,11 @@ func (d *Dispatcher) Run(ctx context.Context, req Request) (Result, error) {
 	switch req.Harness.Type {
 	case "t3code":
 		return d.runT3Code(runCtx, req)
-	case "codex":
+	case harnessTypeCodex:
 		return d.runCodex(runCtx, req)
-	case "copilot":
+	case harnessTypeCopilot:
 		return d.runCopilot(runCtx, req)
-	case "claude":
+	case harnessTypeClaude:
 		return d.runClaude(runCtx, req)
 	case "webhook":
 		return d.runWebhook(runCtx, req)
@@ -187,7 +222,7 @@ func (d *Dispatcher) runCodex(ctx context.Context, req Request) (Result, error) 
 
 	args = append(args, req.Harness.Args...)
 	args = append(args, req.Prompt)
-	fullCmd := append([]string{"codex"}, args...)
+	fullCmd := append([]string{harnessTypeCodex}, args...)
 
 	if req.DryRun {
 		return Result{
@@ -199,7 +234,7 @@ func (d *Dispatcher) runCodex(ctx context.Context, req Request) (Result, error) 
 		}, nil
 	}
 
-	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", "codex", args...)
+	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", harnessTypeCodex, args...)
 	res := Result{
 		SessionID: "",
 		ResumeCmd: "codex resume --include-non-interactive",
@@ -231,7 +266,7 @@ func (d *Dispatcher) runCopilot(ctx context.Context, req Request) (Result, error
 	}
 
 	args = append(args, req.Harness.Args...)
-	fullCmd := append([]string{"copilot"}, args...)
+	fullCmd := append([]string{harnessTypeCopilot}, args...)
 
 	if req.DryRun {
 		return Result{
@@ -243,7 +278,7 @@ func (d *Dispatcher) runCopilot(ctx context.Context, req Request) (Result, error
 		}, nil
 	}
 
-	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", "copilot", args...)
+	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", harnessTypeCopilot, args...)
 
 	return Result{
 		SessionID: "",
@@ -265,7 +300,7 @@ func (d *Dispatcher) runClaude(ctx context.Context, req Request) (Result, error)
 	}
 
 	args = append(args, req.Harness.Args...)
-	fullCmd := append([]string{"claude"}, args...)
+	fullCmd := append([]string{harnessTypeClaude}, args...)
 
 	if req.DryRun {
 		return Result{
@@ -277,7 +312,7 @@ func (d *Dispatcher) runClaude(ctx context.Context, req Request) (Result, error)
 		}, nil
 	}
 
-	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", "claude", args...)
+	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", harnessTypeClaude, args...)
 	res := Result{
 		SessionID: "",
 		ResumeCmd: "claude --resume",

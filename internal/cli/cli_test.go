@@ -3,9 +3,17 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/brian-nunez/gh-dispatch/internal/cli"
+	"github.com/brian-nunez/gh-dispatch/internal/config"
+	"github.com/brian-nunez/gh-dispatch/internal/state"
 )
 
 func mustRunCLI(t *testing.T, cfgDir string, args ...string) string {
@@ -96,5 +104,105 @@ func TestCLIGenerateAndManageWorkflow(t *testing.T) {
 
 	if !resp.OK || resp.Matched != 1 {
 		t.Fatalf("expected 1 matched rule, got %+v", resp)
+	}
+}
+
+func TestCLILogsAndDoctor(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rate_limit" {
+			w.Header().Set("Content-Type", "application/json")
+
+			if _, wrErr := w.Write(
+				[]byte(`{"resources":{"core":{"limit":5000,"remaining":4800,"reset":1900000000}}}`),
+			); wrErr != nil {
+				t.Errorf("write rate limit response: %v", wrErr)
+			}
+
+			return
+		}
+
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cfgDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	mustRunCLI(t, cfgDir, "init")
+
+	cfg, err := config.Load(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Runtime.StateDir = stateDir
+	cfg.GitHub.APIBaseURL = srv.URL
+	cfg.GitHub.Auth = "env"
+	cfg.GitHub.TokenEnv = "PATH" // always non-empty in test environment
+
+	if saveErr := config.Save(cfgDir, cfg); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+
+	st, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logPath, err := st.WriteRunLog("run-42", "line1\nline2\nline3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st.UpsertRun(state.RunRecord{
+		ID:        "run-42",
+		Rule:      "pr-review",
+		Repo:      "acme/api",
+		Status:    "ok",
+		LogPath:   logPath,
+		StartedAt: time.Now(),
+	})
+
+	if saveErr := st.Save(); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+
+	logOut := mustRunCLI(t, cfgDir, "logs", "run-42", "--tail", "2")
+	if !strings.Contains(logOut, "line2\\nline3") {
+		t.Fatalf("expected tailed log JSON, got %s", logOut)
+	}
+
+	if wrErr := os.WriteFile(
+		filepath.Join(stateDir, "gh-dispatch.out.log"),
+		[]byte("svc-out\n"),
+		0o600,
+	); wrErr != nil {
+		t.Fatal(wrErr)
+	}
+
+	svcLogOut := mustRunCLI(t, cfgDir, "logs", "--service")
+	if !strings.Contains(svcLogOut, "svc-out") {
+		t.Fatalf("expected service log output, got %s", svcLogOut)
+	}
+
+	var out, errBuf bytes.Buffer
+
+	_ = cli.Run([]string{"--config-dir", cfgDir, "--json", "doctor"}, &out, &errBuf)
+
+	var report struct {
+		OK     bool `json:"ok"`
+		Checks []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"checks"`
+	}
+	if unmarshalErr := json.Unmarshal(out.Bytes(), &report); unmarshalErr != nil {
+		t.Fatalf("parse doctor json: %v\n%s", unmarshalErr, out.String())
+	}
+
+	if len(report.Checks) == 0 {
+		t.Fatalf("expected doctor checks, got %+v", report)
 	}
 }

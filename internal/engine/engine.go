@@ -26,6 +26,8 @@ const (
 	worktreeCleanupTimeout = 15 * time.Second
 	pollJitterTolerance    = 500 * time.Millisecond
 	statusError            = "error"
+	statusRunning          = "running"
+	categoryPullRequest    = "pull_request"
 )
 
 // ErrRuleNotFound is returned when DispatchRule is asked to run an unknown rule name.
@@ -211,10 +213,20 @@ func (e *Engine) DispatchEvent(
 ) []state.RunRecord {
 	var matched []config.RuleConfig
 
+	now := time.Now()
+
 	for _, rule := range e.Config.Rules {
-		if MatchRule(rule, ev) {
-			matched = append(matched, rule)
+		if !MatchRule(rule, ev) {
+			continue
 		}
+
+		if reason := e.skipReason(rule, ev, now); reason != "" {
+			e.logf("[%s/%s] skipped %s: %s\n", ev.Repo, rule.Name, ev.Type, reason)
+
+			continue
+		}
+
+		matched = append(matched, rule)
 	}
 
 	if len(matched) == 0 {
@@ -251,6 +263,31 @@ func (e *Engine) DispatchEvent(
 	wg.Wait()
 
 	return records
+}
+
+func (e *Engine) skipReason(rule config.RuleConfig, ev github.Event, now time.Time) string {
+	if e.Store == nil {
+		return ""
+	}
+
+	if rule.DedupeBySHA && ev.HeadSHA != "" && ev.Number > 0 {
+		if e.Store.HasRunForSHA(rule.Name, ev.Repo, ev.Number, ev.HeadSHA) {
+			return fmt.Sprintf("already ran for %s#%d@%s", ev.Repo, ev.Number, ev.HeadSHA)
+		}
+	}
+
+	if rule.Cooldown.Duration > 0 && ev.Number > 0 {
+		if last, ok := e.Store.LastRunForTarget(rule.Name, ev.Repo, ev.Number); ok {
+			elapsed := now.Sub(last.StartedAt)
+			if elapsed < rule.Cooldown.Duration {
+				remaining := (rule.Cooldown.Duration - elapsed).Round(time.Second)
+
+				return fmt.Sprintf("cooldown active (%s remaining)", remaining)
+			}
+		}
+	}
+
+	return ""
 }
 
 // DispatchRule executes a single named rule for ev directly, bypassing event filters.
@@ -359,6 +396,7 @@ func newRunRecord(started time.Time, rule config.RuleConfig, ev github.Event) st
 		SessionID:   "",
 		ResumeCmd:   "",
 		WorkDir:     "",
+		LogPath:     "",
 		Status:      "",
 		Error:       "",
 		StartedAt:   started,
@@ -398,6 +436,7 @@ func (e *Engine) runRule(
 	repoCfg := e.Config.Repos[ev.Repo]
 
 	if !dryRun {
+		e.markRunStarted(&rec)
 		e.logf("[%s/%s] dispatching %s to %s...\n", ev.Repo, rule.Name, ev.Type, rule.Harness)
 	}
 
@@ -415,7 +454,28 @@ func (e *Engine) runRule(
 	rec.SessionID = res.SessionID
 	rec.ResumeCmd = res.ResumeCmd
 
+	if !dryRun && strings.TrimSpace(res.Output) != "" && e.Store != nil {
+		if logPath, logErr := e.Store.WriteRunLog(rec.ID, res.Output); logErr != nil {
+			e.logf("[%s/%s] warning: write run log failed: %v\n", ev.Repo, rule.Name, logErr)
+		} else {
+			rec.LogPath = logPath
+		}
+	}
+
 	return e.finalizeRunRecord(ctx, rec, rule, ev, res, err, dryRun)
+}
+
+func (e *Engine) markRunStarted(rec *state.RunRecord) {
+	if e.Store == nil {
+		return
+	}
+
+	rec.Status = statusRunning
+	e.Store.UpsertRun(*rec)
+
+	if saveErr := e.Store.Save(); saveErr != nil {
+		e.logf("[%s/%s] warning: save running state failed: %v\n", rec.Repo, rec.Rule, saveErr)
+	}
 }
 
 func (e *Engine) prepareWorkDir(
@@ -437,6 +497,7 @@ func (e *Engine) prepareWorkDir(
 		return workDir, noop
 	}
 
+	ref := e.resolveWorktreeRef(ctx, rule, repoCfg, workDir, ev)
 	slug := fmt.Sprintf("%s-%s-%d", rule.Name, ev.Category, ev.Number)
 
 	handle, wtErr := worktree.Create(
@@ -444,7 +505,7 @@ func (e *Engine) prepareWorkDir(
 		workDir,
 		e.Config.EffectiveStateDir(),
 		slug,
-		repoCfg.BaseBranch,
+		ref,
 	)
 	if wtErr != nil {
 		e.logf("[%s/%s] worktree skipped (%v); using %s\n", ev.Repo, rule.Name, wtErr, workDir)
@@ -469,6 +530,33 @@ func (e *Engine) prepareWorkDir(
 	}
 
 	return handle.Path, cleanup
+}
+
+func (e *Engine) resolveWorktreeRef(
+	ctx context.Context,
+	rule config.RuleConfig,
+	repoCfg config.RepoConfig,
+	workDir string,
+	ev github.Event,
+) string {
+	ref := repoCfg.BaseBranch
+	if ev.Category == categoryPullRequest && ev.Number > 0 && repoCfg.FetchPREnabled() {
+		prSHA, fetchErr := worktree.FetchPRHead(ctx, workDir, ev.Number)
+		if fetchErr == nil {
+			return prSHA
+		}
+
+		e.logf(
+			"[%s/%s] PR #%d head fetch skipped (%v); using %s\n",
+			ev.Repo,
+			rule.Name,
+			ev.Number,
+			fetchErr,
+			ref,
+		)
+	}
+
+	return ref
 }
 
 func (e *Engine) finalizeRunRecord(

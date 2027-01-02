@@ -58,3 +58,91 @@ func TestCreateAndRemoveWorktree(t *testing.T) {
 		t.Fatalf("expected worktree dir removed, got err=%v", statErr)
 	}
 }
+
+func TestIsGitRepo(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	if err := worktree.IsGitRepo(ctx, ""); err == nil {
+		t.Fatal("expected error for empty repo dir")
+	}
+
+	if err := worktree.IsGitRepo(ctx, t.TempDir()); err == nil {
+		t.Fatal("expected error for non-git dir")
+	}
+}
+
+func runGitHelper(t *testing.T, dir string, args ...string) {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git -C %s %v failed: %v\n%s", dir, args, err, string(out))
+	}
+}
+
+func TestFetchPRHeadAndCreateWorktree(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	origin := t.TempDir()
+	work := t.TempDir()
+	clone := t.TempDir()
+	stateDir := t.TempDir()
+
+	runGitHelper(t, origin, "init", "--bare")
+	runGitHelper(t, work, "init")
+	runGitHelper(t, work, "remote", "add", "origin", origin)
+
+	if err := os.WriteFile(filepath.Join(work, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitHelper(t, work, "add", "base.txt")
+	runGitHelper(t, work, "commit", "-m", "base")
+	runGitHelper(t, work, "push", "origin", "HEAD:refs/heads/main")
+
+	cloneCmd := exec.CommandContext(ctx, "git", "clone", origin, clone)
+	if out, err := cloneCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone failed: %v\n%s", err, string(out))
+	}
+
+	runGitHelper(t, work, "checkout", "-b", "feat/pr-42")
+
+	if err := os.WriteFile(filepath.Join(work, "pr.txt"), []byte("pr42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitHelper(t, work, "add", "pr.txt")
+	runGitHelper(t, work, "commit", "-m", "pr 42 change")
+	runGitHelper(t, work, "push", "origin", "HEAD:refs/pull/42/head")
+
+	sha, err := worktree.FetchPRHead(ctx, clone, 42)
+	if err != nil {
+		t.Fatalf("FetchPRHead failed: %v", err)
+	}
+
+	if len(sha) < 7 {
+		t.Fatalf("expected commit SHA, got %q", sha)
+	}
+
+	handle, err := worktree.Create(ctx, clone, stateDir, "pr-42", sha)
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	if _, statErr := os.Stat(filepath.Join(handle.Path, "pr.txt")); statErr != nil {
+		t.Fatalf("expected pr.txt from PR head in worktree: %v", statErr)
+	}
+
+	if rmErr := handle.Remove(ctx); rmErr != nil {
+		t.Fatalf("Remove failed: %v", rmErr)
+	}
+}

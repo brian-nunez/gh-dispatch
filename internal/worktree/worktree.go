@@ -22,26 +22,75 @@ const (
 // ErrEmptyRepoDir is returned when Create is called without a repository path.
 var ErrEmptyRepoDir = errors.New("repoDir is empty")
 
+// ErrInvalidPRNumber is returned when FetchPRHead is called with a non-positive PR number.
+var ErrInvalidPRNumber = errors.New("PR number must be positive")
+
 // Handle tracks an isolated detached git worktree created for a single run.
 type Handle struct {
 	Path    string
 	RepoDir string
 }
 
-// Create creates an isolated detached git worktree under <stateDir>/worktrees/ for repoDir.
-func Create(ctx context.Context, repoDir, stateDir, slug, baseRef string) (*Handle, error) {
+// IsGitRepo verifies that repoDir exists and is a valid git repository.
+func IsGitRepo(ctx context.Context, repoDir string) error {
 	if repoDir == "" {
-		return nil, ErrEmptyRepoDir
+		return ErrEmptyRepoDir
 	}
 
 	check := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--git-dir")
 	if out, err := check.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"%s is not a git repository: %w (%s)",
 			repoDir,
 			err,
 			strings.TrimSpace(string(out)),
 		)
+	}
+
+	return nil
+}
+
+// FetchPRHead fetches refs/pull/<prNumber>/head from origin and returns the resolved commit SHA.
+func FetchPRHead(ctx context.Context, repoDir string, prNumber int) (string, error) {
+	if err := IsGitRepo(ctx, repoDir); err != nil {
+		return "", err
+	}
+
+	if prNumber <= 0 {
+		return "", fmt.Errorf("%w: %d", ErrInvalidPRNumber, prNumber)
+	}
+
+	refspec := fmt.Sprintf("pull/%d/head", prNumber)
+	fetch := exec.CommandContext(ctx, "git", "-C", repoDir, "fetch", "--no-tags", "origin", refspec)
+
+	if out, err := fetch.CombinedOutput(); err != nil {
+		return "", fmt.Errorf(
+			"git fetch origin %s: %w (%s)",
+			refspec,
+			err,
+			strings.TrimSpace(string(out)),
+		)
+	}
+
+	rev := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", "FETCH_HEAD")
+
+	out, err := rev.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf(
+			"resolve FETCH_HEAD for PR #%d: %w (%s)",
+			prNumber,
+			err,
+			strings.TrimSpace(string(out)),
+		)
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Create creates an isolated detached git worktree under <stateDir>/worktrees/ for repoDir.
+func Create(ctx context.Context, repoDir, stateDir, slug, baseRef string) (*Handle, error) {
+	if err := IsGitRepo(ctx, repoDir); err != nil {
+		return nil, err
 	}
 
 	wtRoot := filepath.Join(stateDir, "worktrees")

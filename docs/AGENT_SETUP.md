@@ -259,7 +259,16 @@ Check that `"ok": true` and `"matched"` equals the expected number of rules. To 
   # Optional: inspect without acknowledging (--peek) or include previously acknowledged PRs (--all)
   gh-dispatch --json reviews --peek
   ```
+- **Check environment health** (config, GitHub auth/rate limit, harness binaries, repo paths, service):
+  ```bash
+  gh-dispatch --json doctor
+  ```
 - **Inspect past runs and native session resume commands:**
   ```bash
   gh-dispatch --json history --limit 20
+  ```
+- **Inspect saved harness output logs or background service logs:**
+  ```bash
+  gh-dispatch --json logs [run-id] [--tail 50]
+  gh-dispatch --json logs --service --tail 100
   ```
