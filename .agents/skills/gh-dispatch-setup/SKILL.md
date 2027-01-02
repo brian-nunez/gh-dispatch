@@ -138,7 +138,9 @@ gh-dispatch --json test --repo owner/repo --event pull_request.opened --number 4
 - **Install user background service** (no `sudo`; `launchd` on macOS preserving `PATH`, `systemd --user` on Linux): `gh-dispatch --json service install`
 - **Force re-review of a real PR or issue:** `gh-dispatch --json trigger --repo owner/repo --pr 42`
 - **Check open reviews and newly merged/closed PRs:** `gh-dispatch --json reviews` (use `--peek` to inspect without acknowledging, `--all` to include acknowledged PRs)
+- **Live status dashboard** (watched repos, 304 hit rate, active & recent runs): `gh-dispatch top` (or `gh-dispatch --json top --once`)
 - **Check environment health** (config, GitHub auth/rate limit, harness binaries, repos, service): `gh-dispatch --json doctor`
+- **Clean orphaned worktrees, logs, temp files, and stale state:** `gh-dispatch --json gc` (preview with `--dry-run`)
 - **Inspect recent dispatch history:** `gh-dispatch --json history --limit 20`
 - **Read saved output for a run (or daemon logs):** `gh-dispatch --json logs [run-id] [--tail 50]` / `gh-dispatch --json logs --service`
 

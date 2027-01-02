@@ -21,9 +21,14 @@ import (
 )
 
 const (
-	defaultSimNumber    = 42
-	defaultHistoryLimit = 20
-	maxStatusRunSample  = 200
+	defaultSimNumber      = 42
+	defaultHistoryLimit   = 20
+	maxStatusRunSample    = 200
+	defaultTopInterval    = 2 * time.Second
+	minTopInterval        = 500 * time.Millisecond
+	defaultTopRecentLimit = 10
+	kibibyte              = 1024
+	mebibyte              = 1024 * 1024
 )
 
 func newGitHubClient(cfg *config.Config) *github.Client {
@@ -443,6 +448,170 @@ func (a *App) cmdDoctor(args []string) error {
 	}
 
 	return nil
+}
+
+func (a *App) cmdTop(args []string) error {
+	fs := flag.NewFlagSet("top", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	interval := fs.Duration("interval", defaultTopInterval, "Refresh interval (e.g. 2s)")
+	once := fs.Bool("once", false, "Render a single snapshot and exit")
+	limit := fs.Int("limit", defaultTopRecentLimit, "Maximum recent completed runs to display")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse top flags: %w", err)
+	}
+
+	if *interval < minTopInterval {
+		*interval = minTopInterval
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	if a.JSON || *once {
+		return a.renderTopOnce(cfg, *limit, false)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if renderErr := a.renderTopOnce(cfg, *limit, true); renderErr != nil {
+		return renderErr
+	}
+
+	ticker := time.NewTicker(*interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if renderErr := a.renderTopOnce(cfg, *limit, true); renderErr != nil {
+				return renderErr
+			}
+		}
+	}
+}
+
+func (a *App) renderTopOnce(cfg *config.Config, limit int, clearScreen bool) error {
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+
+	snap := engine.BuildTopSnapshot(cfg, store, time.Now(), limit)
+	if a.JSON {
+		return a.emitJSON(snap)
+	}
+
+	if clearScreen {
+		_, _ = fmt.Fprint(a.Out, "\033[H\033[2J")
+	}
+
+	engine.RenderTop(a.Out, snap)
+
+	if clearScreen {
+		a.println("\nPress Ctrl+C to exit.")
+	}
+
+	return nil
+}
+
+func (a *App) cmdGC(args []string) error {
+	defaults := engine.DefaultGCOptions()
+
+	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dryRun := fs.Bool("dry-run", false, "Preview cleanup without removing files or editing state")
+	force := fs.Bool("force", false, "Also remove worktrees referenced by running records")
+	maxLogAge := fs.Duration(
+		"max-log-age",
+		defaults.MaxLogAge,
+		"Remove run logs older than this duration (0 disables age pruning)",
+	)
+	staleRunning := fs.Duration(
+		"stale-running",
+		defaults.StaleRunningAge,
+		"Mark running records older than this duration as interrupted",
+	)
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse gc flags: %w", err)
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	store, err := state.Open(cfg.EffectiveStateDir())
+	if err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+
+	opts := defaults
+	opts.DryRun = *dryRun
+	opts.Force = *force
+	opts.MaxLogAge = *maxLogAge
+	opts.StaleRunningAge = *staleRunning
+
+	report, err := engine.RunGC(context.Background(), a.ConfigDir, cfg, store, opts)
+	if err != nil {
+		return fmt.Errorf("run gc: %w", err)
+	}
+
+	if a.JSON {
+		return a.emitJSON(report)
+	}
+
+	a.printGCReport(report)
+
+	return nil
+}
+
+func (a *App) printGCReport(r engine.GCReport) {
+	prefix := "GC complete"
+	if r.DryRun {
+		prefix = "GC dry-run"
+	}
+
+	a.printf(
+		"%s (reclaimed %s):\n"+
+			"  Worktrees removed:     %d\n"+
+			"  Git repos pruned:      %d\n"+
+			"  Run logs removed:      %d\n"+
+			"  Temp files removed:    %d\n"+
+			"  Service logs trimmed:  %d\n"+
+			"  Stale runs reconciled: %d\n"+
+			"  Stale repo state:      %d\n",
+		prefix,
+		formatBytes(r.ReclaimedBytes),
+		r.WorktreesRemoved,
+		r.GitReposPruned,
+		r.LogsRemoved,
+		r.TempFilesRemoved,
+		r.ServiceLogsTruncated,
+		r.StaleRunsReconciled,
+		r.StaleStatePruned,
+	)
+
+	for _, w := range r.Warnings {
+		a.printf("  warning: %s\n", w)
+	}
+}
+
+func formatBytes(b int64) string {
+	switch {
+	case b >= mebibyte:
+		return fmt.Sprintf("%.1f MiB", float64(b)/float64(mebibyte))
+	case b >= kibibyte:
+		return fmt.Sprintf("%.1f KiB", float64(b)/float64(kibibyte))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
 }
 
 func (a *App) cmdLogs(args []string) error {

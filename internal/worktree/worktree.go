@@ -131,6 +131,25 @@ func FetchPRHead(ctx context.Context, repoDir string, prNumber int) (string, err
 	return strings.TrimSpace(string(out)), nil
 }
 
+// Prune runs `git worktree prune` on repoDir to remove stale worktree admin metadata.
+func Prune(ctx context.Context, repoDir string) error {
+	if err := IsGitRepo(ctx, repoDir); err != nil {
+		return err
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "worktree", "prune")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf(
+			"git worktree prune %s: %w (%s)",
+			repoDir,
+			err,
+			strings.TrimSpace(string(out)),
+		)
+	}
+
+	return nil
+}
+
 // Create creates an isolated detached git worktree under <stateDir>/worktrees/ for repoDir.
 func Create(ctx context.Context, repoDir, stateDir, slug, baseRef string) (*Handle, error) {
 	if err := IsGitRepo(ctx, repoDir); err != nil {

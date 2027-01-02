@@ -4,6 +4,7 @@ package state
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,16 +13,25 @@ import (
 )
 
 const (
-	maxSeenPerRepo = 500
-	maxRunHistory  = 200
-	dirPerm        = 0o750
-	filePerm       = 0o600
-	statusDryRun   = "dry_run"
-	statusError    = "error"
-	statusOK       = "ok"
-	statusRunning  = "running"
-	logsDirName    = "logs"
+	maxSeenPerRepo    = 500
+	maxRunHistory     = 200
+	dirPerm           = 0o750
+	filePerm          = 0o600
+	statusDryRun      = "dry_run"
+	statusError       = "error"
+	statusOK          = "ok"
+	statusRunning     = "running"
+	statusInterrupted = "interrupted"
+	logsDirName       = "logs"
 )
+
+// RepoPollStat tracks polling volume and HTTP 304 cache hit counts for a repository.
+type RepoPollStat struct {
+	LastPollAt  time.Time `json:"last_poll_at,omitzero"`
+	TotalPolls  int64     `json:"total_polls"`
+	NotModified int64     `json:"not_modified"`
+	Errors      int64     `json:"errors"`
+}
 
 // RunRecord captures the outcome of dispatching a single event to a harness.
 type RunRecord struct {
@@ -45,12 +55,13 @@ type RunRecord struct {
 }
 
 type persistedState struct {
-	ETags           map[string]string   `json:"etags"`
-	Initialized     map[string]bool     `json:"initialized"`
-	Seen            map[string][]string `json:"seen"`
-	AcknowledgedPRs map[string]string   `json:"acknowledged_prs,omitempty"`
-	Runs            []RunRecord         `json:"runs"`
-	LastPollAt      time.Time           `json:"last_poll_at"`
+	ETags           map[string]string       `json:"etags"`
+	Initialized     map[string]bool         `json:"initialized"`
+	Seen            map[string][]string     `json:"seen"`
+	AcknowledgedPRs map[string]string       `json:"acknowledged_prs,omitempty"`
+	PollStats       map[string]RepoPollStat `json:"poll_stats,omitempty"`
+	Runs            []RunRecord             `json:"runs"`
+	LastPollAt      time.Time               `json:"last_poll_at"`
 }
 
 // Store provides thread-safe, atomic JSON persistence for poller state.
@@ -74,6 +85,7 @@ func Open(stateDir string) (*Store, error) {
 			Initialized:     map[string]bool{},
 			Seen:            map[string][]string{},
 			AcknowledgedPRs: map[string]string{},
+			PollStats:       map[string]RepoPollStat{},
 			Runs:            nil,
 			LastPollAt:      time.Time{},
 		},
@@ -116,6 +128,10 @@ func (s *Store) ensureMaps() {
 
 	if s.data.AcknowledgedPRs == nil {
 		s.data.AcknowledgedPRs = map[string]string{}
+	}
+
+	if s.data.PollStats == nil {
+		s.data.PollStats = map[string]RepoPollStat{}
 	}
 }
 
@@ -362,6 +378,169 @@ func (s *Store) RecentRuns(limit int) []RunRecord {
 	}
 
 	return out
+}
+
+// RecordPollResult updates poll count, 304 hit count, and error count for repo.
+func (s *Store) RecordPollResult(repo string, notModified, hadError bool, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	stat := s.data.PollStats[repo]
+	stat.LastPollAt = at
+	stat.TotalPolls++
+
+	if notModified {
+		stat.NotModified++
+	}
+
+	if hadError {
+		stat.Errors++
+	}
+
+	s.data.PollStats[repo] = stat
+}
+
+// PollStatsSnapshot returns a copy of all recorded per-repo poll metrics.
+func (s *Store) PollStatsSnapshot() map[string]RepoPollStat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make(map[string]RepoPollStat, len(s.data.PollStats))
+	maps.Copy(out, s.data.PollStats)
+
+	return out
+}
+
+// ActiveWorkDirs returns the set of working directories currently used by in-progress runs.
+func (s *Store) ActiveWorkDirs() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := map[string]bool{}
+
+	for _, r := range s.data.Runs {
+		if r.Status == statusRunning && r.WorkDir != "" {
+			out[r.WorkDir] = true
+		}
+	}
+
+	return out
+}
+
+// ReferencedLogFiles returns the set of log filenames still referenced by run history.
+func (s *Store) ReferencedLogFiles() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := map[string]bool{}
+
+	for _, r := range s.data.Runs {
+		if r.LogPath != "" {
+			out[filepath.Base(r.LogPath)] = true
+		}
+	}
+
+	return out
+}
+
+// ReconcileStaleRunningOlderThan marks in-progress runs older than maxAge as interrupted.
+func (s *Store) ReconcileStaleRunningOlderThan(maxAge time.Duration, now time.Time) int {
+	if maxAge <= 0 {
+		return 0
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reconciled := 0
+
+	for i := range s.data.Runs {
+		r := &s.data.Runs[i]
+		if r.Status == statusRunning && !r.StartedAt.IsZero() && now.Sub(r.StartedAt) >= maxAge {
+			r.Status = statusInterrupted
+			if r.Error == "" {
+				r.Error = "marked interrupted by gc"
+			}
+
+			reconciled++
+		}
+	}
+
+	return reconciled
+}
+
+// ClearMissingLogPaths clears LogPath on run records whose log file no longer exists on disk.
+func (s *Store) ClearMissingLogPaths() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cleared := 0
+
+	for i := range s.data.Runs {
+		if s.data.Runs[i].LogPath == "" {
+			continue
+		}
+
+		if _, err := os.Stat(s.data.Runs[i].LogPath); os.IsNotExist(err) {
+			s.data.Runs[i].LogPath = ""
+			cleared++
+		}
+	}
+
+	return cleared
+}
+
+// PruneStaleRepos removes ETag, seen, initialized, and poll stat entries for unconfigured repos.
+func (s *Store) PruneStaleRepos(activeRepos map[string]bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	pruned := 0
+
+	for key := range s.data.ETags {
+		repo := extractRepoFromETagKey(key)
+		if repo != "" && !activeRepos[repo] {
+			delete(s.data.ETags, key)
+
+			pruned++
+		}
+	}
+
+	for repo := range s.data.Initialized {
+		if !activeRepos[repo] {
+			delete(s.data.Initialized, repo)
+
+			pruned++
+		}
+	}
+
+	for repo := range s.data.Seen {
+		if !activeRepos[repo] {
+			delete(s.data.Seen, repo)
+
+			pruned++
+		}
+	}
+
+	for repo := range s.data.PollStats {
+		if !activeRepos[repo] {
+			delete(s.data.PollStats, repo)
+
+			pruned++
+		}
+	}
+
+	return pruned
+}
+
+func extractRepoFromETagKey(key string) string {
+	for _, prefix := range []string{"events:", "workflow_runs:"} {
+		if len(key) > len(prefix) && key[:len(prefix)] == prefix {
+			return key[len(prefix):]
+		}
+	}
+
+	return ""
 }
 
 // SetLastPoll updates the timestamp of the most recent poll pass.
