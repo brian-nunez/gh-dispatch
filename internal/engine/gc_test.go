@@ -23,6 +23,7 @@ type gcFixture struct {
 	keptLog   string
 	orphanLog string
 	tmpFile   string
+	freshTmp  string
 }
 
 func seedGCFixture(t *testing.T) gcFixture {
@@ -70,6 +71,14 @@ func seedGCFixture(t *testing.T) gcFixture {
 	tmpFile := filepath.Join(stateDir, "state.json.tmp")
 	mustWriteFile(t, tmpFile, []byte("partial"))
 
+	staleTmpTime := now.Add(-2 * time.Minute)
+	if chErr := os.Chtimes(tmpFile, staleTmpTime, staleTmpTime); chErr != nil {
+		t.Fatal(chErr)
+	}
+
+	freshTmp := filepath.Join(stateDir, "in-flight.tmp")
+	mustWriteFile(t, freshTmp, []byte("writing"))
+
 	svcLog := filepath.Join(stateDir, "gh-dispatch.out.log")
 	mustWriteFile(t, svcLog, make([]byte, 128*1024))
 
@@ -84,6 +93,7 @@ func seedGCFixture(t *testing.T) gcFixture {
 		keptLog:   keptLog,
 		orphanLog: orphanLog,
 		tmpFile:   tmpFile,
+		freshTmp:  freshTmp,
 	}
 }
 
@@ -168,6 +178,19 @@ func TestRunGCCleansEverythingSafely(t *testing.T) {
 	opts.MaxServiceLogBytes = 32 * 1024
 	opts.PruneGitWorktrees = func(context.Context, string) error { return nil }
 
+	dryOpts := opts
+	dryOpts.DryRun = true
+
+	dryReport, err := engine.RunGC(t.Context(), f.cfgDir, f.cfg, f.store, dryOpts)
+	if err != nil {
+		t.Fatalf("dry-run RunGC failed: %v", err)
+	}
+
+	if dryReport.StaleStatePruned != 4 || dryReport.StaleRunsReconciled != 1 ||
+		dryReport.WorktreesRemoved != 1 {
+		t.Fatalf("unexpected dry-run GC report: %+v", dryReport)
+	}
+
 	report, err := engine.RunGC(t.Context(), f.cfgDir, f.cfg, f.store, opts)
 	if err != nil {
 		t.Fatalf("RunGC failed: %v", err)
@@ -187,6 +210,7 @@ func TestRunGCCleansEverythingSafely(t *testing.T) {
 	assertExists(t, f.keptLog, true)
 	assertExists(t, f.orphanLog, false)
 	assertExists(t, f.tmpFile, false)
+	assertExists(t, f.freshTmp, true)
 }
 
 func assertExists(t *testing.T, path string, want bool) {

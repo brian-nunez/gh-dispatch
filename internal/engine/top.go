@@ -266,7 +266,11 @@ func renderTopRecent(w io.Writer, snap TopSnapshot) {
 	}
 
 	for _, r := range snap.RecentRuns {
-		age := formatRelativeAge(snap.GeneratedAt.Sub(r.StartedAt)) + " ago"
+		age := "unknown"
+		if !r.StartedAt.IsZero() {
+			age = formatRelativeAge(snap.GeneratedAt.Sub(r.StartedAt)) + " ago"
+		}
+
 		dur := formatDurationMs(r.DurationMs)
 		_, _ = fmt.Fprintf(
 			w,

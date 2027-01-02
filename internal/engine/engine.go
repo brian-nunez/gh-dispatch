@@ -672,7 +672,13 @@ func (e *Engine) runStartupGC(ctx context.Context) {
 		return
 	}
 
-	if report.TotalCleaned() > 0 {
+	cleaned := report.WorktreesRemoved +
+		report.LogsRemoved +
+		report.TempFilesRemoved +
+		report.ServiceLogsTruncated +
+		report.StaleRunsReconciled +
+		report.StaleStatePruned
+	if cleaned > 0 {
 		e.logf(
 			"[gc] startup cleaned %d worktree(s), %d log(s), %d temp file(s), %d stale run(s)\n",
 			report.WorktreesRemoved,
@@ -702,6 +708,8 @@ func (e *Engine) fetchRepoEvents(ctx context.Context, repo string) ([]github.Eve
 		wfKey := "workflow_runs:" + repo
 
 		wfRes, wfErr := e.Poller.PollWorkflowRuns(ctx, repo, e.Store.ETag(wfKey))
+		e.Store.RecordPollResult(repo, wfRes.NotModified, wfErr != nil, time.Now())
+
 		if wfErr != nil {
 			e.logf("[%s] workflow_runs poll failed: %v\n", repo, wfErr)
 		} else {

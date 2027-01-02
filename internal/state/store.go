@@ -286,7 +286,8 @@ func (s *Store) LastRunForTarget(rule, repo string, number int) (RunRecord, bool
 			r.Repo == repo &&
 			r.EventNumber == number &&
 			r.Status != statusDryRun &&
-			r.Status != statusError {
+			r.Status != statusError &&
+			r.Status != statusInterrupted {
 			return r, true
 		}
 	}
@@ -488,6 +489,41 @@ func (s *Store) ClearMissingLogPaths() int {
 	}
 
 	return cleared
+}
+
+// CountStaleRepos returns how many ETag, seen, initialized, and poll stat entries
+// belong to repos outside activeRepos without mutating the store.
+func (s *Store) CountStaleRepos(activeRepos map[string]bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	count := 0
+
+	for key := range s.data.ETags {
+		if repo := extractRepoFromETagKey(key); repo != "" && !activeRepos[repo] {
+			count++
+		}
+	}
+
+	for repo := range s.data.Initialized {
+		if !activeRepos[repo] {
+			count++
+		}
+	}
+
+	for repo := range s.data.Seen {
+		if !activeRepos[repo] {
+			count++
+		}
+	}
+
+	for repo := range s.data.PollStats {
+		if !activeRepos[repo] {
+			count++
+		}
+	}
+
+	return count
 }
 
 // PruneStaleRepos removes ETag, seen, initialized, and poll stat entries for unconfigured repos.

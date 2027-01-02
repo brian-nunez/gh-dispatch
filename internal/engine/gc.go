@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 const (
 	defaultMaxLogAge        = 7 * 24 * time.Hour
 	defaultStaleRunningAge  = 2 * time.Hour
+	tempFileGraceWindow     = time.Minute
 	defaultMaxServiceLogLen = 5 << 20
 	serviceLogKeepBytes     = 64 << 10
 	gcFilePerm              = 0o600
@@ -107,17 +110,18 @@ func RunGC(
 	stateDir := cfg.EffectiveStateDir()
 
 	gcReconcileState(cfg, store, opts, now, &report)
-	gcWorktrees(stateDir, store, opts, &report)
+	gcWorktrees(stateDir, store, opts, now, &report)
 	gcGitRepos(ctx, cfg, opts.DryRun, pruneFn, &report)
 	gcRunLogs(stateDir, store, opts, now, &report)
-	gcTempFiles(stateDir, configDir, opts.DryRun, &report)
+	gcTempFiles(stateDir, configDir, opts.DryRun, now, &report)
 	gcServiceLogs(stateDir, opts, &report)
 
 	if !opts.DryRun && store != nil {
-		_ = store.ClearMissingLogPaths()
-
-		if err := store.Save(); err != nil {
-			return report, fmt.Errorf("save state after gc: %w", err)
+		clearedLogs := store.ClearMissingLogPaths()
+		if report.StaleRunsReconciled > 0 || report.StaleStatePruned > 0 || clearedLogs > 0 {
+			if err := store.Save(); err != nil {
+				return report, fmt.Errorf("save state after gc: %w", err)
+			}
 		}
 	}
 
@@ -139,6 +143,7 @@ func gcReconcileState(
 
 	if opts.DryRun {
 		report.StaleRunsReconciled = countStaleRunning(store, opts.StaleRunningAge, now)
+		report.StaleStatePruned = store.CountStaleRepos(activeRepos)
 
 		return
 	}
@@ -180,7 +185,13 @@ func collectActiveRepos(cfg *config.Config) map[string]bool {
 	return active
 }
 
-func gcWorktrees(stateDir string, store *state.Store, opts GCOptions, report *GCReport) {
+func gcWorktrees(
+	stateDir string,
+	store *state.Store,
+	opts GCOptions,
+	now time.Time,
+	report *GCReport,
+) {
 	wtRoot := filepath.Join(stateDir, "worktrees")
 
 	entries, err := os.ReadDir(wtRoot)
@@ -192,10 +203,7 @@ func gcWorktrees(stateDir string, store *state.Store, opts GCOptions, report *GC
 		return
 	}
 
-	activeDirs := map[string]bool{}
-	if !opts.Force && store != nil {
-		activeDirs = store.ActiveWorkDirs()
-	}
+	activeDirs := activeWorkDirsForGC(store, opts, now)
 
 	for _, entry := range entries {
 		fullPath := filepath.Join(wtRoot, entry.Name())
@@ -218,6 +226,32 @@ func gcWorktrees(stateDir string, store *state.Store, opts GCOptions, report *GC
 		report.WorktreesRemoved++
 		report.ReclaimedBytes += size
 	}
+}
+
+func activeWorkDirsForGC(store *state.Store, opts GCOptions, now time.Time) map[string]bool {
+	if opts.Force || store == nil {
+		return map[string]bool{}
+	}
+
+	if !opts.DryRun || opts.StaleRunningAge <= 0 {
+		return store.ActiveWorkDirs()
+	}
+
+	active := map[string]bool{}
+
+	for _, r := range store.RecentRuns(0) {
+		if r.Status != statusRunning || r.WorkDir == "" {
+			continue
+		}
+
+		if !r.StartedAt.IsZero() && now.Sub(r.StartedAt) >= opts.StaleRunningAge {
+			continue
+		}
+
+		active[r.WorkDir] = true
+	}
+
+	return active
 }
 
 func gcGitRepos(
@@ -332,15 +366,15 @@ func gcSingleLog(
 	report.ReclaimedBytes += info.Size()
 }
 
-func gcTempFiles(stateDir, configDir string, dryRun bool, report *GCReport) {
-	gcTempFilesInDir(stateDir, dryRun, report)
+func gcTempFiles(stateDir, configDir string, dryRun bool, now time.Time, report *GCReport) {
+	gcTempFilesInDir(stateDir, dryRun, now, report)
 
 	if configDir != "" && configDir != stateDir {
-		gcTempFilesInDir(configDir, dryRun, report)
+		gcTempFilesInDir(configDir, dryRun, now, report)
 	}
 }
 
-func gcTempFilesInDir(dir string, dryRun bool, report *GCReport) {
+func gcTempFilesInDir(dir string, dryRun bool, now time.Time, report *GCReport) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -352,7 +386,7 @@ func gcTempFilesInDir(dir string, dryRun bool, report *GCReport) {
 		}
 
 		info, infoErr := entry.Info()
-		if infoErr != nil {
+		if infoErr != nil || now.Sub(info.ModTime()) < tempFileGraceWindow {
 			continue
 		}
 
@@ -412,20 +446,48 @@ func truncateLogTail(dir, name string, keepBytes int64) error {
 
 	defer func() { _ = root.Close() }()
 
-	data, err := root.ReadFile(name)
+	tail, err := readFileTail(root, name, keepBytes)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", name, err)
+		return err
 	}
 
-	if int64(len(data)) > keepBytes {
-		data = data[int64(len(data))-keepBytes:]
+	tmpName := name + ".gc-trim"
+	if wrErr := root.WriteFile(tmpName, tail, gcFilePerm); wrErr != nil {
+		return fmt.Errorf("write trimmed %s: %w", tmpName, wrErr)
 	}
 
-	if wrErr := root.WriteFile(name, data, gcFilePerm); wrErr != nil {
-		return fmt.Errorf("write truncated %s: %w", name, wrErr)
+	if rnErr := root.Rename(tmpName, name); rnErr != nil {
+		return errors.Join(fmt.Errorf("replace trimmed %s: %w", name, rnErr), root.Remove(tmpName))
 	}
 
 	return nil
+}
+
+func readFileTail(root *os.Root, name string, keepBytes int64) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", name, err)
+	}
+
+	if info.Size() > keepBytes {
+		if _, seekErr := f.Seek(info.Size()-keepBytes, io.SeekStart); seekErr != nil {
+			return nil, fmt.Errorf("seek %s: %w", name, seekErr)
+		}
+	}
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read tail %s: %w", name, err)
+	}
+
+	return data, nil
 }
 
 func dirSize(root string) int64 {
