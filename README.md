@@ -44,6 +44,8 @@ gh-dispatch test --repo acme/backend --event pull_request.opened --number 42
 
 # 5. Run in the foreground (or install as a user-level background service)
 gh-dispatch watch
+# Check dispatched runs and native session resume commands anytime:
+gh-dispatch history
 # Optional (no sudo required; launchd on macOS, systemd --user on Linux):
 gh-dispatch service install
 ```
