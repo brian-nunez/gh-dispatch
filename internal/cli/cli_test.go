@@ -250,3 +250,32 @@ func TestCLILogsEmptyEdgeCases(t *testing.T) {
 		t.Fatalf("expected empty existing service log file to succeed, got %s", svcOut)
 	}
 }
+
+func TestCLITopAndGC(t *testing.T) {
+	t.Parallel()
+
+	cfgDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	mustRunCLI(t, cfgDir, "init")
+
+	cfg, err := config.Load(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Runtime.StateDir = stateDir
+	if saveErr := config.Save(cfgDir, cfg); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+
+	topOut := mustRunCLI(t, cfgDir, "top", "--once")
+	if !strings.Contains(topOut, `"repos"`) {
+		t.Fatalf("expected top JSON snapshot, got %s", topOut)
+	}
+
+	gcOut := mustRunCLI(t, cfgDir, "gc", "--dry-run")
+	if !strings.Contains(gcOut, `"dry_run": true`) {
+		t.Fatalf("expected gc dry-run JSON, got %s", gcOut)
+	}
+}

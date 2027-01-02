@@ -131,6 +131,10 @@ func (e *Engine) Watch(ctx context.Context, dryRun bool) error {
 		dryRun,
 	)
 
+	if !dryRun {
+		e.runStartupGC(ctx)
+	}
+
 	if _, err := e.PollOnce(ctx, dryRun, false); err != nil {
 		e.logf("poll error: %v\n", err)
 	}
@@ -660,12 +664,39 @@ func (e *Engine) renderPrompt(rule config.RuleConfig, ev github.Event) (string, 
 	return buf.String(), nil
 }
 
+func (e *Engine) runStartupGC(ctx context.Context) {
+	report, err := RunGC(ctx, e.ConfigDir, e.Config, e.Store, DefaultGCOptions())
+	if err != nil {
+		e.logf("[gc] startup cleanup warning: %v\n", err)
+
+		return
+	}
+
+	cleaned := report.WorktreesRemoved +
+		report.LogsRemoved +
+		report.TempFilesRemoved +
+		report.ServiceLogsTruncated +
+		report.StaleRunsReconciled +
+		report.StaleStatePruned
+	if cleaned > 0 {
+		e.logf(
+			"[gc] startup cleaned %d worktree(s), %d log(s), %d temp file(s), %d stale run(s)\n",
+			report.WorktreesRemoved,
+			report.LogsRemoved,
+			report.TempFilesRemoved,
+			report.StaleRunsReconciled,
+		)
+	}
+}
+
 func (e *Engine) fetchRepoEvents(ctx context.Context, repo string) ([]github.Event, error) {
 	var all []github.Event
 
 	evKey := "events:" + repo
 
 	res, err := e.Poller.PollRepoEvents(ctx, repo, e.Store.ETag(evKey))
+	e.Store.RecordPollResult(repo, res.NotModified, err != nil, time.Now())
+
 	if err != nil {
 		return nil, fmt.Errorf("poll repo events for %s: %w", repo, err)
 	}
@@ -677,6 +708,8 @@ func (e *Engine) fetchRepoEvents(ctx context.Context, repo string) ([]github.Eve
 		wfKey := "workflow_runs:" + repo
 
 		wfRes, wfErr := e.Poller.PollWorkflowRuns(ctx, repo, e.Store.ETag(wfKey))
+		e.Store.RecordPollResult(repo, wfRes.NotModified, wfErr != nil, time.Now())
+
 		if wfErr != nil {
 			e.logf("[%s] workflow_runs poll failed: %v\n", repo, wfErr)
 		} else {
