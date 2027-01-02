@@ -9,10 +9,8 @@ import (
 )
 
 const (
-	verdictApprove        = "APPROVE"
-	verdictRequestChanges = "REQUEST_CHANGES"
-	verdictNeedsHuman     = "NEEDS_HUMAN"
-	regexMatchPairs       = 2
+	regexMatchPairs = 2
+	jsonTypeResult  = "result"
 )
 
 // Usage captures token consumption and USD cost extracted from harness output.
@@ -52,23 +50,72 @@ var (
 )
 
 // ParseUsage extracts token counts and USD cost from JSON, NDJSON, or plain-text harness output.
+// Cumulative "result" JSON objects take precedence; otherwise per-turn JSON usage objects are summed.
 func ParseUsage(raw string) Usage {
 	var u Usage
 	if strings.TrimSpace(raw) == "" {
 		return u
 	}
 
-	for _, obj := range extractJSONObjects(raw) {
-		mergeUsageFromJSON(&u, obj)
+	objs := extractJSONObjects(raw)
+	if len(objs) == 0 {
+		parsePlainTextUsage(raw, &u)
+
+		return u
 	}
 
+	u = parseJSONUsage(objs)
 	if u.TotalTokens == 0 && (u.InputTokens > 0 || u.OutputTokens > 0) {
 		u.TotalTokens = u.InputTokens + u.OutputTokens
 	}
 
-	parsePlainTextUsage(raw, &u)
-
 	return u
+}
+
+func parseJSONUsage(objs []map[string]any) Usage {
+	var (
+		summed     Usage
+		cumulative Usage
+		hasResult  bool
+	)
+
+	for _, obj := range objs {
+		evUsage := extractUsageFromJSON(obj)
+		if !hasAnyUsage(evUsage) {
+			continue
+		}
+
+		if t, ok := obj["type"].(string); ok && t == jsonTypeResult {
+			cumulative = evUsage
+			hasResult = true
+
+			continue
+		}
+
+		addUsage(&summed, evUsage)
+	}
+
+	if hasResult {
+		return cumulative
+	}
+
+	return summed
+}
+
+func hasAnyUsage(u Usage) bool {
+	return u.InputTokens > 0 ||
+		u.OutputTokens > 0 ||
+		u.CachedTokens > 0 ||
+		u.TotalTokens > 0 ||
+		u.CostUSD > 0
+}
+
+func addUsage(dst *Usage, add Usage) {
+	dst.InputTokens += add.InputTokens
+	dst.OutputTokens += add.OutputTokens
+	dst.CachedTokens += add.CachedTokens
+	dst.TotalTokens += add.TotalTokens
+	dst.CostUSD += add.CostUSD
 }
 
 func parsePlainTextUsage(raw string, u *Usage) {
@@ -90,52 +137,74 @@ func parsePlainTextUsage(raw string, u *Usage) {
 	}
 }
 
-// ParseVerdict extracts the standard Review Verdict section from harness output
-// (unwrapping JSON "result" or "output" fields when present, such as Claude JSON output).
+// ParseVerdict extracts the standard Review Verdict section from harness output,
+// scanning JSON/NDJSON assistant message candidates (including nested item.text) in reverse order.
 func ParseVerdict(raw string) Verdict {
-	var v Verdict
+	var zero Verdict
 	if strings.TrimSpace(raw) == "" {
-		return v
+		return zero
 	}
 
-	text := unwrapAssistantText(raw)
-
-	m := verdictDecisionRe.FindStringSubmatch(text)
-	if len(m) != regexMatchPairs {
-		return v
+	for _, candidate := range extractTextCandidates(raw) {
+		if v, ok := parseVerdictFromText(candidate); ok {
+			return v
+		}
 	}
 
-	v.Decision = strings.ToUpper(strings.TrimSpace(m[1]))
+	return zero
+}
 
-	if bm := verdictBlockersRe.FindStringSubmatch(text); len(bm) == regexMatchPairs {
+func parseVerdictFromText(text string) (Verdict, bool) {
+	var v Verdict
+
+	loc := verdictDecisionRe.FindStringSubmatchIndex(text)
+	if len(loc) < regexMatchPairs*2 {
+		return v, false
+	}
+
+	v.Decision = strings.ToUpper(strings.TrimSpace(text[loc[2]:loc[3]]))
+	section := text[loc[0]:]
+
+	if bm := verdictBlockersRe.FindStringSubmatch(section); len(bm) == regexMatchPairs {
 		if n, err := strconv.Atoi(bm[1]); err == nil && n >= 0 {
 			v.Blockers = n
 		}
 	}
 
-	if wm := verdictWarningsRe.FindStringSubmatch(text); len(wm) == regexMatchPairs {
+	if wm := verdictWarningsRe.FindStringSubmatch(section); len(wm) == regexMatchPairs {
 		if n, err := strconv.Atoi(wm[1]); err == nil && n >= 0 {
 			v.Warnings = n
 		}
 	}
 
-	if sm := verdictSummaryRe.FindStringSubmatch(text); len(sm) == regexMatchPairs {
+	if sm := verdictSummaryRe.FindStringSubmatch(section); len(sm) == regexMatchPairs {
 		v.Summary = strings.TrimSpace(sm[1])
 	}
 
-	return v
+	return v, true
 }
 
-func unwrapAssistantText(raw string) string {
-	for _, obj := range slices.Backward(extractJSONObjects(raw)) {
+func extractTextCandidates(raw string) []string {
+	objs := extractJSONObjects(raw)
+	candidates := make([]string, 0, len(objs)+1)
+
+	for _, obj := range slices.Backward(objs) {
+		if item, ok := obj["item"].(map[string]any); ok {
+			if s, isStr := item["text"].(string); isStr && strings.TrimSpace(s) != "" {
+				candidates = append(candidates, s)
+			}
+		}
+
 		for _, key := range []string{"result", "output", "message", "text"} {
 			if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-				return s
+				candidates = append(candidates, s)
 			}
 		}
 	}
 
-	return raw
+	candidates = append(candidates, raw)
+
+	return candidates
 }
 
 func extractJSONObjects(raw string) []map[string]any {
@@ -161,16 +230,19 @@ func extractJSONObjects(raw string) []map[string]any {
 	return objs
 }
 
-func mergeUsageFromJSON(dst *Usage, obj map[string]any) {
+func extractUsageFromJSON(obj map[string]any) Usage {
+	var dst Usage
 	if cost := floatFromAny(obj, "total_cost_usd", "cost_usd", "costUSD"); cost > 0 {
 		dst.CostUSD = cost
 	}
 
-	applyUsageMap(dst, obj)
+	applyUsageMap(&dst, obj)
 
 	if nested, ok := obj["usage"].(map[string]any); ok {
-		applyUsageMap(dst, nested)
+		applyUsageMap(&dst, nested)
 	}
+
+	return dst
 }
 
 func applyUsageMap(dst *Usage, m map[string]any) {

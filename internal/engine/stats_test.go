@@ -95,6 +95,26 @@ func TestBuildAndRenderStats(t *testing.T) {
 		t.Fatalf("unexpected filtered stats: %+v", filtered.Overall)
 	}
 
+	// Zero StartedAt should be excluded when --since is set.
+	st.UpsertRun(state.RunRecord{
+		ID:      "r5-zero-time",
+		Rule:    "pr-review",
+		Repo:    "acme/api",
+		Harness: "claude-review",
+		Status:  "ok",
+	})
+
+	windowed := engine.BuildStats(st, engine.StatsOptions{
+		Now:   now,
+		Since: time.Hour,
+	})
+	if windowed.Overall.TotalRuns != 3 {
+		t.Fatalf(
+			"expected zero-timestamp run excluded from --since, got %d",
+			windowed.Overall.TotalRuns,
+		)
+	}
+
 	var buf bytes.Buffer
 	engine.RenderStats(&buf, report)
 

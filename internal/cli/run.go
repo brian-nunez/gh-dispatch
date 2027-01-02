@@ -414,6 +414,10 @@ func (a *App) cmdStats(args []string) error {
 		return fmt.Errorf("parse stats flags: %w", err)
 	}
 
+	if *since < 0 {
+		return fmt.Errorf("%w: --since must be non-negative", ErrUsage)
+	}
+
 	cfg, err := a.loadConfig()
 	if err != nil {
 		return err

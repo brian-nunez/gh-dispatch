@@ -244,7 +244,7 @@ func matchesStatsFilter(rec state.RunRecord, opts StatsOptions, now time.Time) b
 		return false
 	}
 
-	if opts.Since > 0 && !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) > opts.Since {
+	if opts.Since > 0 && (rec.StartedAt.IsZero() || now.Sub(rec.StartedAt) > opts.Since) {
 		return false
 	}
 

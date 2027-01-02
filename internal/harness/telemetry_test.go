@@ -21,13 +21,16 @@ func TestParseUsageFromClaudeAndCodex(t *testing.T) {
 		t.Fatalf("unexpected claude totals/cost: %+v", cu)
 	}
 
+	// Multi-turn Codex NDJSON should sum usage across turns and ignore prose cost strings.
 	codexNDJSON := `{"type":"thread.started","thread_id":"th-1"}` + "\n" +
-		`{"type":"turn.completed","usage":{"input_tokens":4000,"cached_input_tokens":1000,"output_tokens":500}}`
+		`{"type":"item.completed","item":{"type":"agent_message","text":"Estimated total cost: $9.99"}}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100}}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":3000,"cached_input_tokens":800,"output_tokens":400}}`
 
 	xu := harness.ParseUsage(codexNDJSON)
 	if xu.InputTokens != 4000 || xu.OutputTokens != 500 || xu.CachedTokens != 1000 ||
-		xu.TotalTokens != 4500 {
-		t.Fatalf("unexpected codex usage: %+v", xu)
+		xu.TotalTokens != 4500 || xu.CostUSD != 0 {
+		t.Fatalf("unexpected multi-turn codex usage: %+v", xu)
 	}
 
 	plain := "Review complete.\ntokens used\n12,345\ntotal cost: $0.12\n"
@@ -38,10 +41,10 @@ func TestParseUsageFromClaudeAndCodex(t *testing.T) {
 	}
 }
 
-func TestParseVerdictJSONAndMarkdown(t *testing.T) {
+func TestParseVerdictJSONCodexAndScopedSummary(t *testing.T) {
 	t.Parallel()
 
-	claudeJSON := `{"type":"result","result":"Looks solid.\n\n## Review Verdict\n- **Verdict:** ` +
+	claudeJSON := `{"type":"result","result":"- **Summary:** earlier body summary\n\n## Review Verdict\n- **Verdict:** ` +
 		"`APPROVE`" + `\n- **Blockers:** 0\n- **Warnings:** 1\n- **Summary:** Clean PR with one minor nit.\n"}`
 
 	cv := harness.ParseVerdict(claudeJSON)
@@ -50,11 +53,15 @@ func TestParseVerdictJSONAndMarkdown(t *testing.T) {
 		t.Fatalf("unexpected claude verdict: %+v", cv)
 	}
 
-	plainMD := "## Review Verdict\n- **Verdict:** `REQUEST_CHANGES`\n- **Blockers:** 2\n- **Warnings:** 3\n- **Summary:** Fix nil deref.\n"
+	// Codex NDJSON nests agent_message under item.text and may have trailing non-verdict events.
+	codexNDJSON := `{"type":"item.completed","item":{"type":"agent_message","text":"## Review Verdict\n- **Verdict:** ` +
+		"`REQUEST_CHANGES`" + `\n- **Blockers:** 2\n- **Warnings:** 1\n- **Summary:** Fix race.\n"}}` + "\n" +
+		`{"type":"status","message":"completed"}`
 
-	mv := harness.ParseVerdict(plainMD)
-	if mv.Decision != "REQUEST_CHANGES" || mv.Blockers != 2 || mv.Warnings != 3 {
-		t.Fatalf("unexpected markdown verdict: %+v", mv)
+	xv := harness.ParseVerdict(codexNDJSON)
+	if xv.Decision != "REQUEST_CHANGES" || xv.Blockers != 2 || xv.Warnings != 1 ||
+		xv.Summary != "Fix race." {
+		t.Fatalf("unexpected codex NDJSON verdict: %+v", xv)
 	}
 
 	if empty := harness.ParseVerdict("No verdict section here"); empty.Decision != "" {
