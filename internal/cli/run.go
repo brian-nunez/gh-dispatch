@@ -27,6 +27,7 @@ const (
 	defaultTopInterval    = 2 * time.Second
 	minTopInterval        = 500 * time.Millisecond
 	defaultTopRecentLimit = 10
+	t3SyncTimeout         = 10 * time.Second
 	kibibyte              = 1024
 	mebibyte              = 1024 * 1024
 )
@@ -432,7 +433,7 @@ func (a *App) cmdStats(args []string) error {
 	now := time.Now()
 
 	if !*noSync {
-		engine.SyncT3Telemetry(context.Background(), cfg, store, nil)
+		syncT3Stats(cfg, store)
 	}
 
 	report := engine.BuildStats(store, engine.StatsOptions{
@@ -445,14 +446,7 @@ func (a *App) cmdStats(args []string) error {
 	})
 
 	if !*noSync {
-		sinceDay, untilDay := t3UsageWindow(now, *since)
-		if t3u, t3Err := harness.FetchT3Usage(
-			context.Background(),
-			sinceDay,
-			untilDay,
-		); t3Err == nil && len(t3u.Buckets) > 0 {
-			report.T3Usage = &t3u
-		}
+		report.T3Usage = fetchT3UsageForStats(now, *since)
 	}
 
 	if a.JSON {
@@ -462,6 +456,27 @@ func (a *App) cmdStats(args []string) error {
 	engine.RenderStats(a.Out, report)
 
 	return nil
+}
+
+func syncT3Stats(cfg *config.Config, store *state.Store) {
+	syncCtx, cancel := context.WithTimeout(context.Background(), t3SyncTimeout)
+	defer cancel()
+
+	engine.SyncT3Telemetry(syncCtx, cfg, store, nil)
+}
+
+func fetchT3UsageForStats(now time.Time, since time.Duration) *harness.T3UsageSummary {
+	sinceDay, untilDay := t3UsageWindow(now, since)
+
+	usageCtx, cancel := context.WithTimeout(context.Background(), t3SyncTimeout)
+	defer cancel()
+
+	t3u, err := harness.FetchT3Usage(usageCtx, sinceDay, untilDay)
+	if err != nil || len(t3u.Buckets) == 0 {
+		return nil
+	}
+
+	return &t3u
 }
 
 func t3UsageWindow(now time.Time, since time.Duration) (string, string) {

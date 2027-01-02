@@ -393,6 +393,7 @@ func RenderStats(w io.Writer, report StatsReport) {
 
 	if o.TotalRuns == 0 {
 		_, _ = fmt.Fprintln(w, "No matching runs recorded.")
+		renderT3UsageSection(w, report.T3Usage)
 
 		return
 	}
@@ -432,7 +433,7 @@ func renderT3UsageSection(w io.Writer, u *harness.T3UsageSummary) {
 		u.UntilDay,
 		formatTokenCount(u.TotalTokens),
 		formatTokenCount(u.CachedTokens),
-		formatTokenCount(u.OutputTokens),
+		formatTokenCount(u.OutputTokens+u.ReasoningTokens),
 		u.CostUSD,
 		u.CacheSavingsUSD,
 	)
