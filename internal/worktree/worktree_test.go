@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/brian-nunez/gh-dispatch/internal/worktree"
@@ -144,5 +146,108 @@ func TestFetchPRHeadAndCreateWorktree(t *testing.T) {
 
 	if rmErr := handle.Remove(ctx); rmErr != nil {
 		t.Fatalf("Remove failed: %v", rmErr)
+	}
+}
+
+func gitRevParse(t *testing.T, dir, ref string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "git", "-C", dir, "rev-parse", ref)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git rev-parse %s failed: %v\n%s", ref, err, string(out))
+	}
+
+	return strings.TrimSpace(string(out))
+}
+
+func TestFetchPRHeadConcurrentDistinctPRs(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	origin := t.TempDir()
+	work := t.TempDir()
+	clone := t.TempDir()
+
+	runGitHelper(t, origin, "init", "--bare")
+	runGitHelper(t, work, "init")
+	runGitHelper(t, work, "remote", "add", "origin", origin)
+
+	if err := os.WriteFile(filepath.Join(work, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitHelper(t, work, "add", "base.txt")
+	runGitHelper(t, work, "commit", "-m", "base")
+	runGitHelper(t, work, "push", "origin", "HEAD:refs/heads/main")
+
+	cloneCmd := exec.CommandContext(ctx, "git", "clone", origin, clone)
+	if out, err := cloneCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone failed: %v\n%s", err, string(out))
+	}
+
+	runGitHelper(t, work, "checkout", "-b", "feat/pr-10")
+
+	if err := os.WriteFile(filepath.Join(work, "pr10.txt"), []byte("10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitHelper(t, work, "add", "pr10.txt")
+	runGitHelper(t, work, "commit", "-m", "pr 10")
+	runGitHelper(t, work, "push", "origin", "HEAD:refs/pull/10/head")
+
+	want10 := gitRevParse(t, work, "HEAD")
+
+	runGitHelper(t, work, "checkout", "main")
+	runGitHelper(t, work, "checkout", "-b", "feat/pr-11")
+
+	if err := os.WriteFile(filepath.Join(work, "pr11.txt"), []byte("11\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitHelper(t, work, "add", "pr11.txt")
+	runGitHelper(t, work, "commit", "-m", "pr 11")
+	runGitHelper(t, work, "push", "origin", "HEAD:refs/pull/11/head")
+
+	want11 := gitRevParse(t, work, "HEAD")
+
+	if want10 == want11 {
+		t.Fatalf("expected distinct PR SHAs, got %s", want10)
+	}
+
+	symlinkClone := filepath.Join(t.TempDir(), "clone-link")
+	if err := os.Symlink(clone, symlinkClone); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		wg           sync.WaitGroup
+		got10, got11 string
+		err10, err11 error
+	)
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+
+		got10, err10 = worktree.FetchPRHead(ctx, clone, 10)
+	}()
+
+	go func() {
+		defer wg.Done()
+
+		got11, err11 = worktree.FetchPRHead(ctx, symlinkClone, 11)
+	}()
+
+	wg.Wait()
+
+	if err10 != nil || got10 != want10 {
+		t.Fatalf("PR #10: got sha=%q err=%v, want %q", got10, err10, want10)
+	}
+
+	if err11 != nil || got11 != want11 {
+		t.Fatalf("PR #11: got sha=%q err=%v, want %q", got11, err11, want11)
 	}
 }

@@ -263,3 +263,86 @@ func TestEngineDedupeCooldownRunningStateAndLogs(t *testing.T) {
 		t.Fatalf("expected cooldown to skip rapid re-run, got %d runs", len(skipped))
 	}
 }
+
+func TestEngineWatchReconcilesStaleRunningRecords(t *testing.T) {
+	t.Parallel()
+
+	cfgDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	if _, err := config.InitDir(cfgDir, false); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Runtime.StateDir = stateDir
+	cfg.Runtime.Notify = new(false)
+	cfg.Rules = []config.RuleConfig{
+		{
+			Name:        "review",
+			Repos:       []string{"acme/api"},
+			Events:      []string{"pull_request.*"},
+			Harness:     "t3-default",
+			PromptFile:  "prompts/pr-review.md",
+			DedupeBySHA: true,
+			Cooldown:    config.Duration{Duration: 10 * time.Minute},
+		},
+	}
+
+	store, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store.UpsertRun(state.RunRecord{
+		ID:          "run-crashed",
+		Rule:        "review",
+		Repo:        "acme/api",
+		EventNumber: 15,
+		HeadSHA:     "sha-15",
+		Status:      "running",
+		StartedAt:   time.Now(),
+	})
+
+	if saveErr := store.Save(); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+
+	runner := &inspectRunningRunner{store: store, returnedOutput: "recovered"}
+	eng := engine.New(cfgDir, cfg, &fakePoller{}, store, runner, nil)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// Dry-run watch must not mutate or reconcile active running records.
+	if watchErr := eng.Watch(ctx, true); watchErr != nil {
+		t.Fatalf("dry-run Watch failed: %v", watchErr)
+	}
+
+	if !store.HasRunForSHA("review", "acme/api", 15, "sha-15") {
+		t.Fatal("dry-run Watch should not reconcile running records")
+	}
+
+	if watchErr := eng.Watch(ctx, false); watchErr != nil {
+		t.Fatalf("Watch failed: %v", watchErr)
+	}
+
+	ev := github.Event{
+		ID:       "evt:15",
+		Repo:     "acme/api",
+		Category: "pull_request",
+		Action:   "opened",
+		Type:     "pull_request.opened",
+		Number:   15,
+		HeadSHA:  "sha-15",
+	}
+
+	recs := eng.DispatchEvent(t.Context(), ev, false)
+	if len(recs) != 1 || recs[0].Status != "ok" {
+		t.Fatalf("expected event to dispatch after stale running reconciliation, got %+v", recs)
+	}
+}

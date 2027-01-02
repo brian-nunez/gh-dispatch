@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,43 @@ var ErrEmptyRepoDir = errors.New("repoDir is empty")
 
 // ErrInvalidPRNumber is returned when FetchPRHead is called with a non-positive PR number.
 var ErrInvalidPRNumber = errors.New("PR number must be positive")
+
+var (
+	repoFetchLocksMu sync.Mutex
+	repoFetchLocks   = map[string]*sync.Mutex{}
+)
+
+func canonicalRepoKey(repoDir string) string {
+	key := filepath.Clean(repoDir)
+
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+
+	if resolved, err := filepath.EvalSymlinks(key); err == nil {
+		key = resolved
+	}
+
+	return key
+}
+
+func lockRepoFetch(repoDir string) func() {
+	key := canonicalRepoKey(repoDir)
+
+	repoFetchLocksMu.Lock()
+
+	mu, ok := repoFetchLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		repoFetchLocks[key] = mu
+	}
+
+	repoFetchLocksMu.Unlock()
+
+	mu.Lock()
+
+	return mu.Unlock
+}
 
 // Handle tracks an isolated detached git worktree created for a single run.
 type Handle struct {
@@ -50,7 +88,8 @@ func IsGitRepo(ctx context.Context, repoDir string) error {
 	return nil
 }
 
-// FetchPRHead fetches refs/pull/<prNumber>/head from origin and returns the resolved commit SHA.
+// FetchPRHead fetches refs/pull/<prNumber>/head from origin into a per-PR ref
+// and returns the resolved commit SHA.
 func FetchPRHead(ctx context.Context, repoDir string, prNumber int) (string, error) {
 	if err := IsGitRepo(ctx, repoDir); err != nil {
 		return "", err
@@ -60,7 +99,11 @@ func FetchPRHead(ctx context.Context, repoDir string, prNumber int) (string, err
 		return "", fmt.Errorf("%w: %d", ErrInvalidPRNumber, prNumber)
 	}
 
-	refspec := fmt.Sprintf("pull/%d/head", prNumber)
+	unlock := lockRepoFetch(repoDir)
+	defer unlock()
+
+	localRef := fmt.Sprintf("refs/gh-dispatch/pr/%d", prNumber)
+	refspec := fmt.Sprintf("+refs/pull/%d/head:%s", prNumber, localRef)
 	fetch := exec.CommandContext(ctx, "git", "-C", repoDir, "fetch", "--no-tags", "origin", refspec)
 
 	if out, err := fetch.CombinedOutput(); err != nil {
@@ -72,12 +115,13 @@ func FetchPRHead(ctx context.Context, repoDir string, prNumber int) (string, err
 		)
 	}
 
-	rev := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", "FETCH_HEAD")
+	rev := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", localRef)
 
 	out, err := rev.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf(
-			"resolve FETCH_HEAD for PR #%d: %w (%s)",
+			"resolve %s for PR #%d: %w (%s)",
+			localRef,
 			prNumber,
 			err,
 			strings.TrimSpace(string(out)),

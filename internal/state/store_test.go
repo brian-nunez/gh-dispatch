@@ -151,3 +151,54 @@ func TestStoreLogsAndFindRun(t *testing.T) {
 		t.Fatalf("unexpected log contents: %q err=%v", string(raw), err)
 	}
 }
+
+func TestStoreReconcileStaleRunning(t *testing.T) {
+	t.Parallel()
+
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	now := time.Now()
+	st.UpsertRun(state.RunRecord{
+		ID:          "run-stale",
+		Rule:        "pr-review",
+		Repo:        "acme/api",
+		EventNumber: 7,
+		HeadSHA:     "abc123",
+		Status:      "running",
+		StartedAt:   now,
+	})
+	st.UpsertRun(state.RunRecord{
+		ID:          "run-ok",
+		Rule:        "pr-review",
+		Repo:        "acme/api",
+		EventNumber: 8,
+		HeadSHA:     "def456",
+		Status:      "ok",
+		StartedAt:   now,
+	})
+
+	n := st.ReconcileStaleRunning("interrupted")
+	if n != 1 {
+		t.Fatalf("expected 1 reconciled record, got %d", n)
+	}
+
+	if st.HasRunForSHA("pr-review", "acme/api", 7, "abc123") {
+		t.Fatal("reconciled stale run should no longer satisfy HasRunForSHA")
+	}
+
+	if _, ok := st.LastRunForTarget("pr-review", "acme/api", 7); ok {
+		t.Fatal("reconciled stale run should no longer satisfy LastRunForTarget")
+	}
+
+	rec, ok := st.FindRun("run-stale")
+	if !ok || rec.Status != "error" || rec.Error != "interrupted" {
+		t.Fatalf("unexpected reconciled record: ok=%v rec=%+v", ok, rec)
+	}
+
+	if !st.HasRunForSHA("pr-review", "acme/api", 8, "def456") {
+		t.Fatal("completed ok run should remain unaffected")
+	}
+}
