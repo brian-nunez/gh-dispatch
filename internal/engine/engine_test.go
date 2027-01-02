@@ -318,6 +318,15 @@ func TestEngineWatchReconcilesStaleRunningRecords(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
+	// Dry-run watch must not mutate or reconcile active running records.
+	if watchErr := eng.Watch(ctx, true); watchErr != nil {
+		t.Fatalf("dry-run Watch failed: %v", watchErr)
+	}
+
+	if !store.HasRunForSHA("review", "acme/api", 15, "sha-15") {
+		t.Fatal("dry-run Watch should not reconcile running records")
+	}
+
 	if watchErr := eng.Watch(ctx, false); watchErr != nil {
 		t.Fatalf("Watch failed: %v", watchErr)
 	}

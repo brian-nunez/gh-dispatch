@@ -216,6 +216,11 @@ func TestFetchPRHeadConcurrentDistinctPRs(t *testing.T) {
 		t.Fatalf("expected distinct PR SHAs, got %s", want10)
 	}
 
+	symlinkClone := filepath.Join(t.TempDir(), "clone-link")
+	if err := os.Symlink(clone, symlinkClone); err != nil {
+		t.Fatal(err)
+	}
+
 	var (
 		wg           sync.WaitGroup
 		got10, got11 string
@@ -233,7 +238,7 @@ func TestFetchPRHeadConcurrentDistinctPRs(t *testing.T) {
 	go func() {
 		defer wg.Done()
 
-		got11, err11 = worktree.FetchPRHead(ctx, clone, 11)
+		got11, err11 = worktree.FetchPRHead(ctx, symlinkClone, 11)
 	}()
 
 	wg.Wait()

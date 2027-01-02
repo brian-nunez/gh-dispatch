@@ -118,7 +118,9 @@ func (e *Engine) WatchedRepos() []string {
 
 // Watch runs the polling loop until ctx is canceled.
 func (e *Engine) Watch(ctx context.Context, dryRun bool) error {
-	e.reconcileStaleRuns()
+	if !dryRun {
+		e.reconcileStaleRuns()
+	}
 
 	tickInterval := max(e.minPollInterval(), minTickInterval)
 

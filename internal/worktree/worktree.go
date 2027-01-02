@@ -31,8 +31,22 @@ var (
 	repoFetchLocks   = map[string]*sync.Mutex{}
 )
 
-func lockRepoFetch(repoDir string) func() {
+func canonicalRepoKey(repoDir string) string {
 	key := filepath.Clean(repoDir)
+
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+
+	if resolved, err := filepath.EvalSymlinks(key); err == nil {
+		key = resolved
+	}
+
+	return key
+}
+
+func lockRepoFetch(repoDir string) func() {
+	key := canonicalRepoKey(repoDir)
 
 	repoFetchLocksMu.Lock()
 
