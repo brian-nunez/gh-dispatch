@@ -278,4 +278,9 @@ func TestCLITopAndGC(t *testing.T) {
 	if !strings.Contains(gcOut, `"dry_run": true`) {
 		t.Fatalf("expected gc dry-run JSON, got %s", gcOut)
 	}
+
+	statsOut := mustRunCLI(t, cfgDir, "stats", "--since", "24h")
+	if !strings.Contains(statsOut, `"by_harness"`) {
+		t.Fatalf("expected stats JSON report, got %s", statsOut)
+	}
 }

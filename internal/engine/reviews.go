@@ -16,6 +16,7 @@ const (
 	prStateOpen   = "open"
 	prStateMerged = "merged"
 	prStateClosed = "closed"
+	unknownValue  = "unknown"
 	prURLMatches  = 2
 )
 
@@ -36,28 +37,32 @@ type ReviewOptions struct {
 
 // ReviewItem summarizes the live PR state and most recent dispatch review for a PR.
 type ReviewItem struct {
-	Repo          string    `json:"repo"`
-	Number        int       `json:"number"`
-	Title         string    `json:"title,omitempty"`
-	URL           string    `json:"url"`
-	PRState       string    `json:"pr_state"` // "open" | "merged" | "closed" | "unknown"
-	IsDraft       bool      `json:"is_draft"`
-	Author        string    `json:"author,omitempty"`
-	HeadRef       string    `json:"head_ref,omitempty"`
-	BaseRef       string    `json:"base_ref,omitempty"`
-	HeadSHA       string    `json:"head_sha,omitempty"`
-	ReviewedSHA   string    `json:"reviewed_sha,omitempty"`
-	Stale         bool      `json:"stale"`
-	ReviewCount   int       `json:"review_count"`
-	LastReviewAt  time.Time `json:"last_review_at"`
-	Rule          string    `json:"rule"`
-	Harness       string    `json:"harness"`
-	RunStatus     string    `json:"run_status"`
-	SessionID     string    `json:"session_id,omitempty"`
-	ResumeCmd     string    `json:"resume_cmd,omitempty"`
-	Error         string    `json:"error,omitempty"`
-	Acknowledged  bool      `json:"acknowledged"`
-	StatusFetchOK bool      `json:"status_fetch_ok"`
+	Repo           string    `json:"repo"`
+	Number         int       `json:"number"`
+	Title          string    `json:"title,omitempty"`
+	URL            string    `json:"url"`
+	PRState        string    `json:"pr_state"` // "open" | "merged" | "closed" | "unknown"
+	IsDraft        bool      `json:"is_draft"`
+	Author         string    `json:"author,omitempty"`
+	HeadRef        string    `json:"head_ref,omitempty"`
+	BaseRef        string    `json:"base_ref,omitempty"`
+	HeadSHA        string    `json:"head_sha,omitempty"`
+	ReviewedSHA    string    `json:"reviewed_sha,omitempty"`
+	Stale          bool      `json:"stale"`
+	ReviewCount    int       `json:"review_count"`
+	LastReviewAt   time.Time `json:"last_review_at"`
+	Rule           string    `json:"rule"`
+	Harness        string    `json:"harness"`
+	RunStatus      string    `json:"run_status"`
+	Verdict        string    `json:"verdict,omitempty"`
+	Blockers       int       `json:"blockers,omitempty"`
+	Warnings       int       `json:"warnings,omitempty"`
+	VerdictSummary string    `json:"verdict_summary,omitempty"`
+	SessionID      string    `json:"session_id,omitempty"`
+	ResumeCmd      string    `json:"resume_cmd,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	Acknowledged   bool      `json:"acknowledged"`
+	StatusFetchOK  bool      `json:"status_fetch_ok"`
 }
 
 // ReviewSummary groups active open PRs and newly merged/closed PRs reported once.
@@ -130,28 +135,32 @@ func buildReviewItem(
 	alreadyAcked bool,
 ) ReviewItem {
 	item := ReviewItem{
-		Repo:          g.repo,
-		Number:        g.number,
-		Title:         "",
-		URL:           g.latest.EventURL,
-		PRState:       "unknown",
-		IsDraft:       false,
-		Author:        "",
-		HeadRef:       "",
-		BaseRef:       "",
-		HeadSHA:       "",
-		ReviewedSHA:   g.latest.HeadSHA,
-		Stale:         false,
-		ReviewCount:   g.count,
-		LastReviewAt:  g.latest.StartedAt,
-		Rule:          g.latest.Rule,
-		Harness:       g.latest.Harness,
-		RunStatus:     g.latest.Status,
-		SessionID:     g.latest.SessionID,
-		ResumeCmd:     g.latest.ResumeCmd,
-		Error:         g.latest.Error,
-		Acknowledged:  alreadyAcked,
-		StatusFetchOK: false,
+		Repo:           g.repo,
+		Number:         g.number,
+		Title:          "",
+		URL:            g.latest.EventURL,
+		PRState:        unknownValue,
+		IsDraft:        false,
+		Author:         "",
+		HeadRef:        "",
+		BaseRef:        "",
+		HeadSHA:        "",
+		ReviewedSHA:    g.latest.HeadSHA,
+		Stale:          false,
+		ReviewCount:    g.count,
+		LastReviewAt:   g.latest.StartedAt,
+		Rule:           g.latest.Rule,
+		Harness:        g.latest.Harness,
+		RunStatus:      g.latest.Status,
+		Verdict:        g.latest.Verdict,
+		Blockers:       g.latest.Blockers,
+		Warnings:       g.latest.Warnings,
+		VerdictSummary: g.latest.VerdictSummary,
+		SessionID:      g.latest.SessionID,
+		ResumeCmd:      g.latest.ResumeCmd,
+		Error:          g.latest.Error,
+		Acknowledged:   alreadyAcked,
+		StatusFetchOK:  false,
 	}
 
 	live, err := fetcher.FetchPullRequestStatus(ctx, g.repo, g.number)
@@ -163,6 +172,12 @@ func buildReviewItem(
 		return item
 	}
 
+	applyLivePRStatus(&item, live)
+
+	return item
+}
+
+func applyLivePRStatus(item *ReviewItem, live github.PullRequestStatus) {
 	item.StatusFetchOK = true
 	item.Title = live.Title
 	item.PRState = live.State
@@ -179,8 +194,6 @@ func buildReviewItem(
 	if item.PRState == prStateOpen && live.HeadSHA != "" && item.ReviewedSHA != "" {
 		item.Stale = live.HeadSHA != item.ReviewedSHA
 	}
-
-	return item
 }
 
 func groupPRRuns(runs []state.RunRecord) []prRunGroup {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,12 +51,14 @@ type Request struct {
 	DryRun      bool
 }
 
-// Result captures the session metadata, command, and output from a harness run.
+// Result captures the session metadata, command, telemetry, and output from a harness run.
 type Result struct {
 	SessionID string        `json:"session_id,omitempty"`
 	ResumeCmd string        `json:"resume_cmd,omitempty"`
 	Command   []string      `json:"command,omitempty"`
 	Output    string        `json:"output,omitempty"`
+	Usage     Usage         `json:"usage,omitzero"`
+	Verdict   Verdict       `json:"verdict,omitzero"`
 	Duration  time.Duration `json:"duration"`
 }
 
@@ -98,6 +101,70 @@ func BinaryName(h config.HarnessConfig) string {
 	}
 }
 
+// T3ThreadTelemetry holds asynchronous completion metadata fetched via `t3 thread show --json`.
+type T3ThreadTelemetry struct {
+	Status     string
+	DurationMs int64
+	Usage      Usage
+	Verdict    Verdict
+}
+
+// InspectT3Thread queries `t3 thread show --json <threadID>` for completed duration, usage, and verdict.
+func InspectT3Thread(ctx context.Context, threadID string) (T3ThreadTelemetry, error) {
+	out, _, err := execWithStdin(ctx, "", nil, "", "t3", "thread", "show", "--json", threadID)
+	if err != nil {
+		return T3ThreadTelemetry{}, err
+	}
+
+	return ParseT3ThreadShow(out)
+}
+
+// ParseT3ThreadShow parses JSON output from `t3 thread show --json`.
+func ParseT3ThreadShow(raw string) (T3ThreadTelemetry, error) {
+	var payload struct {
+		Thread struct {
+			Status    string    `json:"status"`
+			CreatedAt time.Time `json:"createdAt"`
+			UpdatedAt time.Time `json:"updatedAt"`
+		} `json:"thread"`
+		Messages []struct {
+			Role string `json:"role"`
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return T3ThreadTelemetry{}, fmt.Errorf("decode t3 thread show: %w", err)
+	}
+
+	var durMs int64
+	if !payload.Thread.CreatedAt.IsZero() && !payload.Thread.UpdatedAt.IsZero() &&
+		payload.Thread.UpdatedAt.After(payload.Thread.CreatedAt) {
+		durMs = payload.Thread.UpdatedAt.Sub(payload.Thread.CreatedAt).Milliseconds()
+	}
+
+	var verdict Verdict
+
+	for _, m := range slices.Backward(payload.Messages) {
+		if m.Role != "assistant" || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+
+		if v := ParseVerdict(m.Text); v.Decision != "" {
+			verdict = v
+
+			break
+		}
+	}
+
+	return T3ThreadTelemetry{
+		Status:     payload.Thread.Status,
+		DurationMs: durMs,
+		Usage:      ParseUsage(raw),
+		Verdict:    verdict,
+	}, nil
+}
+
 // LookPath resolves a harness executable on PATH.
 func LookPath(bin string) (string, error) {
 	p, err := exec.LookPath(bin)
@@ -118,22 +185,34 @@ func (d *Dispatcher) Run(ctx context.Context, req Request) (Result, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	var (
+		res Result
+		err error
+	)
+
 	switch req.Harness.Type {
 	case "t3code":
-		return d.runT3Code(runCtx, req)
+		res, err = d.runT3Code(runCtx, req)
 	case harnessTypeCodex:
-		return d.runCodex(runCtx, req)
+		res, err = d.runCodex(runCtx, req)
 	case harnessTypeCopilot:
-		return d.runCopilot(runCtx, req)
+		res, err = d.runCopilot(runCtx, req)
 	case harnessTypeClaude:
-		return d.runClaude(runCtx, req)
+		res, err = d.runClaude(runCtx, req)
 	case "webhook":
-		return d.runWebhook(runCtx, req)
+		res, err = d.runWebhook(runCtx, req)
 	case "command":
-		return d.runCommand(runCtx, req)
+		res, err = d.runCommand(runCtx, req)
 	default:
 		return Result{}, fmt.Errorf("%w: %q", ErrUnsupportedHarness, req.Harness.Type)
 	}
+
+	if !req.DryRun && res.Output != "" {
+		res.Usage = ParseUsage(res.Output)
+		res.Verdict = ParseVerdict(res.Output)
+	}
+
+	return res, err
 }
 
 func buildT3CodeArgs(req Request) ([]string, string) {
@@ -171,18 +250,30 @@ func buildT3CodeArgs(req Request) ([]string, string) {
 	return args, projectPath
 }
 
+func newResult(resumeCmd string, cmd []string, out string, dur time.Duration) Result {
+	return Result{
+		SessionID: "",
+		ResumeCmd: resumeCmd,
+		Command:   cmd,
+		Output:    out,
+		Usage: Usage{
+			InputTokens:  0,
+			OutputTokens: 0,
+			CachedTokens: 0,
+			TotalTokens:  0,
+			CostUSD:      0,
+		},
+		Verdict:  Verdict{Decision: "", Blockers: 0, Warnings: 0, Summary: ""},
+		Duration: dur,
+	}
+}
+
 func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error) {
 	args, projectPath := buildT3CodeArgs(req)
 	fullCmd := append([]string{"t3"}, args...)
 
 	if req.DryRun {
-		return Result{
-			SessionID: "",
-			ResumeCmd: "Open in T3 Code sidebar",
-			Command:   fullCmd,
-			Output:    "",
-			Duration:  0,
-		}, nil
+		return newResult("Open in T3 Code sidebar", fullCmd, "", 0), nil
 	}
 
 	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, req.Prompt, "t3", args...)
@@ -192,13 +283,7 @@ func (d *Dispatcher) runT3Code(ctx context.Context, req Request) (Result, error)
 		}
 	}
 
-	res := Result{
-		SessionID: "",
-		ResumeCmd: "Open in T3 Code sidebar",
-		Command:   fullCmd,
-		Output:    out,
-		Duration:  dur,
-	}
+	res := newResult("Open in T3 Code sidebar", fullCmd, out, dur)
 
 	if id := extractJSONField(out, "threadId", "thread_id", "id"); id != "" {
 		res.SessionID = id
@@ -225,23 +310,11 @@ func (d *Dispatcher) runCodex(ctx context.Context, req Request) (Result, error) 
 	fullCmd := append([]string{harnessTypeCodex}, args...)
 
 	if req.DryRun {
-		return Result{
-			SessionID: "",
-			ResumeCmd: "codex resume --include-non-interactive",
-			Command:   fullCmd,
-			Output:    "",
-			Duration:  0,
-		}, nil
+		return newResult("codex resume --include-non-interactive", fullCmd, "", 0), nil
 	}
 
 	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", harnessTypeCodex, args...)
-	res := Result{
-		SessionID: "",
-		ResumeCmd: "codex resume --include-non-interactive",
-		Command:   fullCmd,
-		Output:    out,
-		Duration:  dur,
-	}
+	res := newResult("codex resume --include-non-interactive", fullCmd, out, dur)
 
 	if id := extractCodexSessionID(out); id != "" {
 		res.SessionID = id
@@ -269,24 +342,12 @@ func (d *Dispatcher) runCopilot(ctx context.Context, req Request) (Result, error
 	fullCmd := append([]string{harnessTypeCopilot}, args...)
 
 	if req.DryRun {
-		return Result{
-			SessionID: "",
-			ResumeCmd: "copilot --resume",
-			Command:   fullCmd,
-			Output:    "",
-			Duration:  0,
-		}, nil
+		return newResult("copilot --resume", fullCmd, "", 0), nil
 	}
 
 	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", harnessTypeCopilot, args...)
 
-	return Result{
-		SessionID: "",
-		ResumeCmd: "copilot --resume",
-		Command:   fullCmd,
-		Output:    out,
-		Duration:  dur,
-	}, err
+	return newResult("copilot --resume", fullCmd, out, dur), err
 }
 
 func (d *Dispatcher) runClaude(ctx context.Context, req Request) (Result, error) {
@@ -303,23 +364,11 @@ func (d *Dispatcher) runClaude(ctx context.Context, req Request) (Result, error)
 	fullCmd := append([]string{harnessTypeClaude}, args...)
 
 	if req.DryRun {
-		return Result{
-			SessionID: "",
-			ResumeCmd: "claude --resume",
-			Command:   fullCmd,
-			Output:    "",
-			Duration:  0,
-		}, nil
+		return newResult("claude --resume", fullCmd, "", 0), nil
 	}
 
 	out, dur, err := execWithStdin(ctx, req.WorkDir, nil, "", harnessTypeClaude, args...)
-	res := Result{
-		SessionID: "",
-		ResumeCmd: "claude --resume",
-		Command:   fullCmd,
-		Output:    out,
-		Duration:  dur,
-	}
+	res := newResult("claude --resume", fullCmd, out, dur)
 
 	if id := extractJSONField(out, "session_id", "sessionId"); id != "" {
 		res.SessionID = id
@@ -332,7 +381,7 @@ func (d *Dispatcher) runClaude(ctx context.Context, req Request) (Result, error)
 func (d *Dispatcher) runWebhook(ctx context.Context, req Request) (Result, error) {
 	cmdDesc := []string{"POST", req.Harness.URL}
 	if req.DryRun {
-		return Result{SessionID: "", ResumeCmd: "", Command: cmdDesc, Output: "", Duration: 0}, nil
+		return newResult("", cmdDesc, "", 0), nil
 	}
 
 	body, err := json.Marshal(map[string]any{
@@ -355,7 +404,7 @@ func (d *Dispatcher) postWebhook(
 	body []byte,
 ) (Result, error) {
 	start := time.Now()
-	empty := Result{SessionID: "", ResumeCmd: "", Command: cmdDesc, Output: "", Duration: 0}
+	empty := newResult("", cmdDesc, "", 0)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(body))
 	if err != nil {
@@ -384,13 +433,7 @@ func (d *Dispatcher) postWebhook(
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxWebhookRespBytes))
-	res := Result{
-		SessionID: "",
-		ResumeCmd: "",
-		Command:   cmdDesc,
-		Output:    strings.TrimSpace(string(respBody)),
-		Duration:  time.Since(start),
-	}
+	res := newResult("", cmdDesc, strings.TrimSpace(string(respBody)), time.Since(start))
 
 	if readErr != nil {
 		return res, fmt.Errorf("read webhook response: %w", readErr)
@@ -416,7 +459,7 @@ func (d *Dispatcher) runCommand(ctx context.Context, req Request) (Result, error
 	}
 
 	if req.DryRun {
-		return Result{SessionID: "", ResumeCmd: "", Command: argv, Output: "", Duration: 0}, nil
+		return newResult("", argv, "", 0), nil
 	}
 
 	extraEnv := []string{
@@ -431,7 +474,7 @@ func (d *Dispatcher) runCommand(ctx context.Context, req Request) (Result, error
 
 	out, dur, err := execWithStdin(ctx, req.WorkDir, extraEnv, req.Prompt, argv[0], argv[1:]...)
 
-	return Result{SessionID: "", ResumeCmd: "", Command: argv, Output: out, Duration: dur}, err
+	return newResult("", argv, out, dur), err
 }
 
 func execWithStdin(

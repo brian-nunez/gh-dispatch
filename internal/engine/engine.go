@@ -409,23 +409,32 @@ func (e *Engine) logf(format string, args ...any) {
 
 func newRunRecord(started time.Time, rule config.RuleConfig, ev github.Event) state.RunRecord {
 	return state.RunRecord{
-		ID:          fmt.Sprintf("run-%d", started.UnixNano()),
-		Rule:        rule.Name,
-		Repo:        ev.Repo,
-		EventID:     ev.ID,
-		EventType:   ev.Type,
-		EventNumber: ev.Number,
-		EventURL:    ev.URL,
-		HeadSHA:     ev.HeadSHA,
-		Harness:     rule.Harness,
-		SessionID:   "",
-		ResumeCmd:   "",
-		WorkDir:     "",
-		LogPath:     "",
-		Status:      "",
-		Error:       "",
-		StartedAt:   started,
-		DurationMs:  0,
+		ID:             fmt.Sprintf("run-%d", started.UnixNano()),
+		Rule:           rule.Name,
+		Repo:           ev.Repo,
+		EventID:        ev.ID,
+		EventType:      ev.Type,
+		EventNumber:    ev.Number,
+		EventURL:       ev.URL,
+		HeadSHA:        ev.HeadSHA,
+		Harness:        rule.Harness,
+		SessionID:      "",
+		ResumeCmd:      "",
+		WorkDir:        "",
+		LogPath:        "",
+		Status:         "",
+		Error:          "",
+		InputTokens:    0,
+		OutputTokens:   0,
+		CachedTokens:   0,
+		TotalTokens:    0,
+		CostUSD:        0,
+		Verdict:        "",
+		Blockers:       0,
+		Warnings:       0,
+		VerdictSummary: "",
+		StartedAt:      started,
+		DurationMs:     0,
 	}
 }
 
@@ -478,6 +487,7 @@ func (e *Engine) runRule(
 	rec.DurationMs = time.Since(started).Milliseconds()
 	rec.SessionID = res.SessionID
 	rec.ResumeCmd = res.ResumeCmd
+	applyTelemetry(&rec, res)
 
 	if !dryRun && strings.TrimSpace(res.Output) != "" && e.Store != nil {
 		if logPath, logErr := e.Store.WriteRunLog(rec.ID, res.Output); logErr != nil {
@@ -488,6 +498,18 @@ func (e *Engine) runRule(
 	}
 
 	return e.finalizeRunRecord(ctx, rec, rule, ev, res, err, dryRun)
+}
+
+func applyTelemetry(rec *state.RunRecord, res harness.Result) {
+	rec.InputTokens = res.Usage.InputTokens
+	rec.OutputTokens = res.Usage.OutputTokens
+	rec.CachedTokens = res.Usage.CachedTokens
+	rec.TotalTokens = res.Usage.TotalTokens
+	rec.CostUSD = res.Usage.CostUSD
+	rec.Verdict = res.Verdict.Decision
+	rec.Blockers = res.Verdict.Blockers
+	rec.Warnings = res.Verdict.Warnings
+	rec.VerdictSummary = res.Verdict.Summary
 }
 
 func (e *Engine) markRunStarted(rec *state.RunRecord) {

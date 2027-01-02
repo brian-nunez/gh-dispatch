@@ -264,6 +264,10 @@ Check that `"ok": true` and `"matched"` equals the expected number of rules. To 
   gh-dispatch top
   gh-dispatch --json top --once
   ```
+- **Harness performance & cost telemetry** (latency P50/P95, error rate, token usage, cost, verdict distribution):
+  ```bash
+  gh-dispatch --json stats --since 168h
+  ```
 - **Check environment health** (config, GitHub auth/rate limit, harness binaries, repo paths, service):
   ```bash
   gh-dispatch --json doctor

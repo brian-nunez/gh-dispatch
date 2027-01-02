@@ -266,7 +266,7 @@ func renderTopRecent(w io.Writer, snap TopSnapshot) {
 	}
 
 	for _, r := range snap.RecentRuns {
-		age := "unknown"
+		age := unknownValue
 		if !r.StartedAt.IsZero() {
 			age = formatRelativeAge(snap.GeneratedAt.Sub(r.StartedAt)) + " ago"
 		}

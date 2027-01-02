@@ -139,6 +139,7 @@ gh-dispatch --json test --repo owner/repo --event pull_request.opened --number 4
 - **Force re-review of a real PR or issue:** `gh-dispatch --json trigger --repo owner/repo --pr 42`
 - **Check open reviews and newly merged/closed PRs:** `gh-dispatch --json reviews` (use `--peek` to inspect without acknowledging, `--all` to include acknowledged PRs)
 - **Live status dashboard** (watched repos, 304 hit rate, active & recent runs): `gh-dispatch top` (or `gh-dispatch --json top --once`)
+- **Harness performance & cost telemetry:** `gh-dispatch --json stats [--since 168h] [--harness <name>]`
 - **Check environment health** (config, GitHub auth/rate limit, harness binaries, repos, service): `gh-dispatch --json doctor`
 - **Clean orphaned worktrees, logs, temp files, and stale state:** `gh-dispatch --json gc` (preview with `--dry-run`)
 - **Inspect recent dispatch history:** `gh-dispatch --json history --limit 20`

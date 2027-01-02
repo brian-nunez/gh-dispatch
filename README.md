@@ -125,6 +125,7 @@ Prompts (`prompt` or `prompt_file`) are rendered with Go's `text/template` again
 - `gh-dispatch watch [--dry-run]`
 - `gh-dispatch status`
 - `gh-dispatch top [--interval 2s] [--once] [--limit 10]`
+- `gh-dispatch stats [--since 168h] [--repo owner/repo] [--harness name] [--rule name]`
 - `gh-dispatch doctor`
 - `gh-dispatch gc [--dry-run] [--force] [--max-log-age 168h] [--stale-running 2h]`
 - `gh-dispatch reviews [--all] [--peek]`
