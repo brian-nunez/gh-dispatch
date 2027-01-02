@@ -68,3 +68,25 @@ func TestParseVerdictJSONCodexAndScopedSummary(t *testing.T) {
 		t.Fatalf("expected empty verdict, got %+v", empty)
 	}
 }
+
+func TestParseT3ThreadShow(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"thread":{"status":"completed","createdAt":"2027-01-02T04:34:31Z","updatedAt":"2027-01-02T04:37:53Z"},` +
+		`"messages":[{"role":"user","text":"review"},{"role":"assistant","text":"Done.\n\n## Review Verdict\n- **Verdict:** ` +
+		"`APPROVE`" + `\n- **Blockers:** 0\n- **Warnings:** 1\n- **Summary:** Looks good.\n"}]}`
+
+	tel, err := harness.ParseT3ThreadShow(raw)
+	if err != nil {
+		t.Fatalf("ParseT3ThreadShow failed: %v", err)
+	}
+
+	if tel.Status != "completed" || tel.DurationMs != 202000 {
+		t.Fatalf("unexpected thread status/duration: %+v", tel)
+	}
+
+	if tel.Verdict.Decision != "APPROVE" || tel.Verdict.Warnings != 1 ||
+		tel.Verdict.Summary != "Looks good." {
+		t.Fatalf("unexpected thread verdict: %+v", tel.Verdict)
+	}
+}

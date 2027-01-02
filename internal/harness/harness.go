@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -98,6 +99,70 @@ func BinaryName(h config.HarnessConfig) string {
 	default:
 		return ""
 	}
+}
+
+// T3ThreadTelemetry holds asynchronous completion metadata fetched via `t3 thread show --json`.
+type T3ThreadTelemetry struct {
+	Status     string
+	DurationMs int64
+	Usage      Usage
+	Verdict    Verdict
+}
+
+// InspectT3Thread queries `t3 thread show --json <threadID>` for completed duration, usage, and verdict.
+func InspectT3Thread(ctx context.Context, threadID string) (T3ThreadTelemetry, error) {
+	out, _, err := execWithStdin(ctx, "", nil, "", "t3", "thread", "show", "--json", threadID)
+	if err != nil {
+		return T3ThreadTelemetry{}, err
+	}
+
+	return ParseT3ThreadShow(out)
+}
+
+// ParseT3ThreadShow parses JSON output from `t3 thread show --json`.
+func ParseT3ThreadShow(raw string) (T3ThreadTelemetry, error) {
+	var payload struct {
+		Thread struct {
+			Status    string    `json:"status"`
+			CreatedAt time.Time `json:"createdAt"`
+			UpdatedAt time.Time `json:"updatedAt"`
+		} `json:"thread"`
+		Messages []struct {
+			Role string `json:"role"`
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return T3ThreadTelemetry{}, fmt.Errorf("decode t3 thread show: %w", err)
+	}
+
+	var durMs int64
+	if !payload.Thread.CreatedAt.IsZero() && !payload.Thread.UpdatedAt.IsZero() &&
+		payload.Thread.UpdatedAt.After(payload.Thread.CreatedAt) {
+		durMs = payload.Thread.UpdatedAt.Sub(payload.Thread.CreatedAt).Milliseconds()
+	}
+
+	var verdict Verdict
+
+	for _, m := range slices.Backward(payload.Messages) {
+		if m.Role != "assistant" || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+
+		if v := ParseVerdict(m.Text); v.Decision != "" {
+			verdict = v
+
+			break
+		}
+	}
+
+	return T3ThreadTelemetry{
+		Status:     payload.Thread.Status,
+		DurationMs: durMs,
+		Usage:      ParseUsage(raw),
+		Verdict:    verdict,
+	}, nil
 }
 
 // LookPath resolves a harness executable on PATH.

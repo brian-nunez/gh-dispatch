@@ -409,6 +409,7 @@ func (a *App) cmdStats(args []string) error {
 	harnessName := fs.String("harness", "", "Filter stats to a specific harness")
 	ruleName := fs.String("rule", "", "Filter stats to a specific rule")
 	includeDryRun := fs.Bool("include-dry-run", false, "Include dry-run records in totals")
+	noSync := fs.Bool("no-sync", false, "Skip backfilling completed T3 Code thread telemetry")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse stats flags: %w", err)
@@ -426,6 +427,10 @@ func (a *App) cmdStats(args []string) error {
 	store, err := state.Open(cfg.EffectiveStateDir())
 	if err != nil {
 		return fmt.Errorf("open state store: %w", err)
+	}
+
+	if !*noSync {
+		engine.SyncT3Telemetry(context.Background(), cfg, store, nil)
 	}
 
 	report := engine.BuildStats(store, engine.StatsOptions{

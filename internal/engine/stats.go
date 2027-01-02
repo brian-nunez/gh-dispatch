@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brian-nunez/gh-dispatch/internal/config"
+	"github.com/brian-nunez/gh-dispatch/internal/harness"
 	"github.com/brian-nunez/gh-dispatch/internal/state"
 )
 
@@ -280,18 +283,109 @@ func finalizeGroups(accs map[string]*statsAccumulator) []StatsGroup {
 	return out
 }
 
+// SyncT3Telemetry backfills verdict, real thread duration, and usage for completed t3code runs
+// whose thread started asynchronously and hasn't had its verdict recorded yet.
+func SyncT3Telemetry(
+	ctx context.Context,
+	cfg *config.Config,
+	store *state.Store,
+	inspect func(ctx context.Context, threadID string) (harness.T3ThreadTelemetry, error),
+) int {
+	if store == nil || cfg == nil {
+		return 0
+	}
+
+	if inspect == nil {
+		inspect = harness.InspectT3Thread
+	}
+
+	updated := 0
+
+	for _, rec := range store.RecentRuns(0) {
+		if !needsT3Sync(cfg, rec) {
+			continue
+		}
+
+		tel, err := inspect(ctx, rec.SessionID)
+		if err != nil {
+			continue
+		}
+
+		if !applyT3Telemetry(&rec, tel) {
+			continue
+		}
+
+		store.UpsertRun(rec)
+
+		updated++
+	}
+
+	if updated > 0 {
+		if err := store.Save(); err != nil {
+			return updated
+		}
+	}
+
+	return updated
+}
+
+func needsT3Sync(cfg *config.Config, rec state.RunRecord) bool {
+	if rec.Status != statusOKValue || rec.SessionID == "" || rec.Verdict != "" {
+		return false
+	}
+
+	h, ok := cfg.Harnesses[rec.Harness]
+	if ok {
+		return h.Type == "t3code"
+	}
+
+	return strings.HasPrefix(rec.ResumeCmd, "t3 thread show ")
+}
+
+func applyT3Telemetry(rec *state.RunRecord, tel harness.T3ThreadTelemetry) bool {
+	changed := false
+
+	if tel.Verdict.Decision != "" {
+		rec.Verdict = tel.Verdict.Decision
+		rec.Blockers = tel.Verdict.Blockers
+		rec.Warnings = tel.Verdict.Warnings
+		rec.VerdictSummary = tel.Verdict.Summary
+		changed = true
+	}
+
+	if tel.Status == "completed" && tel.DurationMs > rec.DurationMs {
+		rec.DurationMs = tel.DurationMs
+		changed = true
+	}
+
+	if tel.Usage.TotalTokens > 0 && rec.TotalTokens == 0 {
+		rec.InputTokens = tel.Usage.InputTokens
+		rec.OutputTokens = tel.Usage.OutputTokens
+		rec.CachedTokens = tel.Usage.CachedTokens
+		rec.TotalTokens = tel.Usage.TotalTokens
+		changed = true
+	}
+
+	if tel.Usage.CostUSD > 0 && rec.CostUSD == 0 {
+		rec.CostUSD = tel.Usage.CostUSD
+		changed = true
+	}
+
+	return changed
+}
+
 // RenderStats writes a human-readable performance and cost telemetry report to w.
 func RenderStats(w io.Writer, report StatsReport) {
 	o := report.Overall
 	_, _ = fmt.Fprintf(
 		w,
-		"gh-dispatch stats (window=%s)  |  Runs: %d  |  OK: %.1f%%  |  Err: %.1f%%  |  Tokens: %s  |  Cost: $%.4f\n",
+		"gh-dispatch stats (window=%s)  |  Runs: %d  |  OK: %.1f%%  |  Err: %.1f%%  |  Tokens: %s  |  Cost: %s\n",
 		report.Window,
 		o.TotalRuns,
 		o.SuccessRatePct,
 		o.ErrorRatePct,
-		formatTokenCount(o.TotalTokens),
-		o.TotalCostUSD,
+		formatTokenMetric(o.TotalTokens),
+		formatCostMetric(o.TotalCostUSD, o.CostRuns),
 	)
 	_, _ = fmt.Fprintln(w, strings.Repeat("-", statsDividerWidth))
 
@@ -349,18 +443,34 @@ func renderStatsTable(w io.Writer, title, nameCol string, groups []StatsGroup) {
 		)
 		_, _ = fmt.Fprintf(
 			w,
-			"  %-22s  %5d  %5.1f%%  %5.1f%%  %8s  %8s  %9s  $%8.4f  %s\n",
+			"  %-22s  %5d  %5.1f%%  %5.1f%%  %8s  %8s  %9s  %9s  %s\n",
 			g.Name,
 			g.TotalRuns,
 			g.SuccessRatePct,
 			g.ErrorRatePct,
 			formatDurationMs(g.AvgDurationMs),
 			formatDurationMs(g.P95DurationMs),
-			formatTokenCount(g.TotalTokens),
-			g.TotalCostUSD,
+			formatTokenMetric(g.TotalTokens),
+			formatCostMetric(g.TotalCostUSD, g.CostRuns),
 			verdicts,
 		)
 	}
+}
+
+func formatTokenMetric(n int64) string {
+	if n <= 0 {
+		return "n/a"
+	}
+
+	return formatTokenCount(n)
+}
+
+func formatCostMetric(cost float64, costRuns int) string {
+	if costRuns <= 0 {
+		return "n/a"
+	}
+
+	return fmt.Sprintf("$%.4f", cost)
 }
 
 func formatTokenCount(n int64) string {
