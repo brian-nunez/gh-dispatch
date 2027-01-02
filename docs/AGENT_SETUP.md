@@ -242,6 +242,7 @@ Check that `"ok": true` and `"matched"` equals the expected number of rules. To 
   ```bash
   gh-dispatch watch
   ```
+  `watch` automatically hot-reloads `config.yaml` whenever rules, repos, or harnesses change—no restart needed. For `t3code` harnesses, missing T3 Code projects are also auto-registered via `t3 project add`.
 - **Background user service** (no `sudo`; uses `launchd` on macOS and `systemd --user` on Linux):
   ```bash
   gh-dispatch --json service install
