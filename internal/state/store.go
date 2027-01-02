@@ -209,6 +209,30 @@ func (s *Store) UpsertRun(rec RunRecord) {
 	}
 }
 
+// ReconcileStaleRunning marks any leftover "running" records as "error" with reason
+// and returns the number of reconciled records.
+func (s *Store) ReconcileStaleRunning(reason string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reconciled := 0
+
+	for i := range s.data.Runs {
+		if s.data.Runs[i].Status != statusRunning {
+			continue
+		}
+
+		s.data.Runs[i].Status = statusError
+		if s.data.Runs[i].Error == "" {
+			s.data.Runs[i].Error = reason
+		}
+
+		reconciled++
+	}
+
+	return reconciled
+}
+
 // HasRunForSHA reports whether rule already has a successful or in-progress run for repo#number at headSHA.
 func (s *Store) HasRunForSHA(rule, repo string, number int, headSHA string) bool {
 	if headSHA == "" || number <= 0 {

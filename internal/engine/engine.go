@@ -118,6 +118,8 @@ func (e *Engine) WatchedRepos() []string {
 
 // Watch runs the polling loop until ctx is canceled.
 func (e *Engine) Watch(ctx context.Context, dryRun bool) error {
+	e.reconcileStaleRuns()
+
 	tickInterval := max(e.minPollInterval(), minTickInterval)
 
 	e.logf(
@@ -145,6 +147,23 @@ func (e *Engine) Watch(ctx context.Context, dryRun bool) error {
 				e.logf("poll error: %v\n", err)
 			}
 		}
+	}
+}
+
+func (e *Engine) reconcileStaleRuns() {
+	if e.Store == nil {
+		return
+	}
+
+	n := e.Store.ReconcileStaleRunning("interrupted: previous process exited before completion")
+	if n == 0 {
+		return
+	}
+
+	e.logf("reconciled %d stale running record(s) from previous session\n", n)
+
+	if saveErr := e.Store.Save(); saveErr != nil {
+		e.logf("warning: save reconciled state failed: %v\n", saveErr)
 	}
 }
 

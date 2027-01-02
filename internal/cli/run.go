@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -488,6 +489,10 @@ func (a *App) cmdRunLogs(stateDir, runID string, tail int) error {
 
 	rec, ok := store.FindRun(runID)
 	if !ok {
+		if runID == "" {
+			return fmt.Errorf("%w: no runs recorded", ErrNotFound)
+		}
+
 		return fmt.Errorf("%w: run %q", ErrNotFound, runID)
 	}
 
@@ -521,10 +526,17 @@ func (a *App) cmdServiceLogs(stateDir string, tail int) error {
 	outPath := filepath.Join(stateDir, "gh-dispatch.out.log")
 	errPath := filepath.Join(stateDir, "gh-dispatch.err.log")
 
-	outText := readOptionalFile(outPath)
-	errText := readOptionalFile(errPath)
+	outText, outExists, err := readOptionalFile(outPath)
+	if err != nil {
+		return err
+	}
 
-	if outText == "" && errText == "" {
+	errText, errExists, err := readOptionalFile(errPath)
+	if err != nil {
+		return err
+	}
+
+	if !outExists && !errExists {
 		return fmt.Errorf("%w: no service log files found in %s", ErrNotFound, stateDir)
 	}
 
@@ -541,6 +553,12 @@ func (a *App) cmdServiceLogs(stateDir string, tail int) error {
 		})
 	}
 
+	if outText == "" && errText == "" {
+		a.println("(service logs are empty)")
+
+		return nil
+	}
+
 	if outText != "" {
 		a.printf("=== %s ===\n%s", outPath, outText)
 	}
@@ -552,13 +570,17 @@ func (a *App) cmdServiceLogs(stateDir string, tail int) error {
 	return nil
 }
 
-func readOptionalFile(path string) string {
+func readOptionalFile(path string) (string, bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return ""
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+
+		return "", false, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	return string(b)
+	return string(b), true, nil
 }
 
 func tailLines(text string, n int) string {

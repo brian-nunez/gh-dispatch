@@ -206,3 +206,47 @@ func TestCLILogsAndDoctor(t *testing.T) {
 		t.Fatalf("expected doctor checks, got %+v", report)
 	}
 }
+
+func TestCLILogsEmptyEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	cfgDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	mustRunCLI(t, cfgDir, "init")
+
+	cfg, err := config.Load(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Runtime.StateDir = stateDir
+
+	if saveErr := config.Save(cfgDir, cfg); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+
+	var out, errBuf bytes.Buffer
+
+	code := cli.Run([]string{"--config-dir", cfgDir, "--json", "logs"}, &out, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for empty run history, got stdout=%s", out.String())
+	}
+
+	if !strings.Contains(out.String(), "no runs recorded") {
+		t.Fatalf("expected 'no runs recorded' message, got %s", out.String())
+	}
+
+	if wrErr := os.WriteFile(
+		filepath.Join(stateDir, "gh-dispatch.out.log"),
+		nil,
+		0o600,
+	); wrErr != nil {
+		t.Fatal(wrErr)
+	}
+
+	svcOut := mustRunCLI(t, cfgDir, "logs", "--service")
+	if !strings.Contains(svcOut, `"ok": true`) {
+		t.Fatalf("expected empty existing service log file to succeed, got %s", svcOut)
+	}
+}
