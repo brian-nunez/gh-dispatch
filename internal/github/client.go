@@ -164,6 +164,48 @@ func (c *Client) PollWorkflowRuns(ctx context.Context, repo, etag string) (PollR
 	return PollResult{Events: events, ETag: newETag, NotModified: false}, nil
 }
 
+// RateLimitStatus captures core GitHub REST API rate-limit quota.
+type RateLimitStatus struct {
+	Limit     int       `json:"limit"`
+	Remaining int       `json:"remaining"`
+	ResetAt   time.Time `json:"reset_at"`
+}
+
+// CheckRateLimit queries GET /rate_limit (zero quota cost) to verify auth and remaining quota.
+func (c *Client) CheckRateLimit(ctx context.Context) (RateLimitStatus, error) {
+	url := c.BaseURL + "/rate_limit"
+
+	body, _, _, err := c.get(ctx, url, "")
+	if err != nil {
+		return RateLimitStatus{}, err
+	}
+
+	var resp struct {
+		Resources struct {
+			Core struct {
+				Limit     int   `json:"limit"`
+				Remaining int   `json:"remaining"`
+				Reset     int64 `json:"reset"`
+			} `json:"core"`
+		} `json:"resources"`
+	}
+
+	if unmarshalErr := json.Unmarshal(body, &resp); unmarshalErr != nil {
+		return RateLimitStatus{}, fmt.Errorf("decode rate limit: %w", unmarshalErr)
+	}
+
+	var resetAt time.Time
+	if resp.Resources.Core.Reset > 0 {
+		resetAt = time.Unix(resp.Resources.Core.Reset, 0)
+	}
+
+	return RateLimitStatus{
+		Limit:     resp.Resources.Core.Limit,
+		Remaining: resp.Resources.Core.Remaining,
+		ResetAt:   resetAt,
+	}, nil
+}
+
 // PullRequestStatus captures the live GitHub state of a pull request.
 type PullRequestStatus struct {
 	Repo    string `json:"repo"`

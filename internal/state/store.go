@@ -16,6 +16,11 @@ const (
 	maxRunHistory  = 200
 	dirPerm        = 0o750
 	filePerm       = 0o600
+	statusDryRun   = "dry_run"
+	statusError    = "error"
+	statusOK       = "ok"
+	statusRunning  = "running"
+	logsDirName    = "logs"
 )
 
 // RunRecord captures the outcome of dispatching a single event to a harness.
@@ -32,6 +37,7 @@ type RunRecord struct {
 	SessionID   string    `json:"session_id,omitempty"`
 	ResumeCmd   string    `json:"resume_cmd,omitempty"`
 	WorkDir     string    `json:"work_dir,omitempty"`
+	LogPath     string    `json:"log_path,omitempty"`
 	Status      string    `json:"status"`
 	Error       string    `json:"error,omitempty"`
 	StartedAt   time.Time `json:"started_at"`
@@ -173,19 +179,124 @@ func (s *Store) MarkSeen(repo, eventID string) {
 	s.data.Seen[repo] = list
 }
 
-// RecordRun appends a dispatch run record to the bounded run history.
+// RecordRun appends or updates a dispatch run record in the bounded run history.
 func (s *Store) RecordRun(rec RunRecord) {
+	s.UpsertRun(rec)
+}
+
+// UpsertRun updates an existing run record with the same ID, or appends it to the bounded history.
+func (s *Store) UpsertRun(rec RunRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if rec.Repo != "" && rec.EventNumber > 0 {
+	if rec.Repo != "" && rec.EventNumber > 0 && rec.Status != statusDryRun {
 		delete(s.data.AcknowledgedPRs, PRKey(rec.Repo, rec.EventNumber))
+	}
+
+	if rec.ID != "" {
+		for i := len(s.data.Runs) - 1; i >= 0; i-- {
+			if s.data.Runs[i].ID == rec.ID {
+				s.data.Runs[i] = rec
+
+				return
+			}
+		}
 	}
 
 	s.data.Runs = append(s.data.Runs, rec)
 	if len(s.data.Runs) > maxRunHistory {
 		s.data.Runs = s.data.Runs[len(s.data.Runs)-maxRunHistory:]
 	}
+}
+
+// HasRunForSHA reports whether rule already has a successful or in-progress run for repo#number at headSHA.
+func (s *Store) HasRunForSHA(rule, repo string, number int, headSHA string) bool {
+	if headSHA == "" || number <= 0 {
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, r := range slices.Backward(s.data.Runs) {
+		if r.Rule == rule &&
+			r.Repo == repo &&
+			r.EventNumber == number &&
+			r.HeadSHA == headSHA &&
+			(r.Status == statusOK || r.Status == statusRunning) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// LastRunForTarget returns the most recent non-dry-run, non-error run for (rule, repo, number).
+func (s *Store) LastRunForTarget(rule, repo string, number int) (RunRecord, bool) {
+	var zero RunRecord
+	if number <= 0 {
+		return zero, false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, r := range slices.Backward(s.data.Runs) {
+		if r.Rule == rule &&
+			r.Repo == repo &&
+			r.EventNumber == number &&
+			r.Status != statusDryRun &&
+			r.Status != statusError {
+			return r, true
+		}
+	}
+
+	return zero, false
+}
+
+// FindRun looks up a run record by exact ID, or returns the latest run with a log if id is empty.
+func (s *Store) FindRun(id string) (RunRecord, bool) {
+	var zero RunRecord
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if id == "" {
+		for _, r := range slices.Backward(s.data.Runs) {
+			if r.LogPath != "" {
+				return r, true
+			}
+		}
+
+		if len(s.data.Runs) > 0 {
+			return s.data.Runs[len(s.data.Runs)-1], true
+		}
+
+		return zero, false
+	}
+
+	for _, r := range slices.Backward(s.data.Runs) {
+		if r.ID == id {
+			return r, true
+		}
+	}
+
+	return zero, false
+}
+
+// WriteRunLog writes harness output to <stateDir>/logs/<runID>.log and returns its path.
+func (s *Store) WriteRunLog(runID, content string) (string, error) {
+	logsDir := filepath.Join(filepath.Dir(s.path), logsDirName)
+	if err := os.MkdirAll(logsDir, dirPerm); err != nil {
+		return "", fmt.Errorf("create logs dir %s: %w", logsDir, err)
+	}
+
+	logFile := filepath.Join(logsDir, filepath.Base(runID)+".log")
+	if err := os.WriteFile(logFile, []byte(content+"\n"), filePerm); err != nil {
+		return "", fmt.Errorf("write run log %s: %w", logFile, err)
+	}
+
+	return logFile, nil
 }
 
 // PRKey returns the canonical lookup key for a pull request ("owner/repo#N").

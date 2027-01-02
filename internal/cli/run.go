@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -394,6 +395,185 @@ func (a *App) cmdStatus(args []string) error {
 	return nil
 }
 
+func (a *App) cmdDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse doctor flags: %w", err)
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	client := newGitHubClient(cfg)
+	report := engine.RunDoctor(context.Background(), a.ConfigDir, cfg, engine.DoctorDeps{
+		GitHub:       client,
+		LookPath:     nil,
+		CheckGitRepo: nil,
+		InspectService: func(ctx context.Context) (engine.ServiceProbe, error) {
+			st, inspErr := service.Inspect(ctx)
+			if inspErr != nil {
+				return engine.ServiceProbe{}, fmt.Errorf("inspect service: %w", inspErr)
+			}
+
+			return engine.ServiceProbe{
+				Installed: st.Installed,
+				Path:      st.ServicePath,
+				Detail:    st.Detail,
+			}, nil
+		},
+	})
+
+	if a.JSON {
+		if emitErr := a.emitJSON(report); emitErr != nil {
+			return emitErr
+		}
+	} else {
+		for _, c := range report.Checks {
+			a.printf("[%s]  %-24s  %s\n", strings.ToUpper(c.Status), c.Name, c.Detail)
+		}
+	}
+
+	if !report.OK {
+		return errSilentExit
+	}
+
+	return nil
+}
+
+func (a *App) cmdLogs(args []string) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	showService := fs.Bool("service", false, "Show background service stdout/stderr logs")
+	tail := fs.Int("tail", 0, "Show only the last N lines (0 for all)")
+
+	pos, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	if *showService {
+		return a.cmdServiceLogs(cfg.EffectiveStateDir(), *tail)
+	}
+
+	var runID string
+
+	if len(pos) > 1 {
+		return fmt.Errorf(
+			"%w: usage: gh-dispatch logs [run-id] [--service] [--tail N]",
+			ErrUsage,
+		)
+	}
+
+	if len(pos) == 1 {
+		runID = pos[0]
+	}
+
+	return a.cmdRunLogs(cfg.EffectiveStateDir(), runID, *tail)
+}
+
+func (a *App) cmdRunLogs(stateDir, runID string, tail int) error {
+	store, err := state.Open(stateDir)
+	if err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+
+	rec, ok := store.FindRun(runID)
+	if !ok {
+		return fmt.Errorf("%w: run %q", ErrNotFound, runID)
+	}
+
+	if rec.LogPath == "" {
+		return fmt.Errorf("%w: run %s has no saved output log", ErrNotFound, rec.ID)
+	}
+
+	raw, err := os.ReadFile(rec.LogPath)
+	if err != nil {
+		return fmt.Errorf("read run log %s: %w", rec.LogPath, err)
+	}
+
+	content := tailLines(string(raw), tail)
+	if a.JSON {
+		return a.emitJSON(map[string]any{
+			"ok":       true,
+			"run_id":   rec.ID,
+			"log_path": rec.LogPath,
+			"content":  content,
+		})
+	}
+
+	if _, wrErr := a.Out.Write([]byte(content)); wrErr != nil {
+		return fmt.Errorf("write log output: %w", wrErr)
+	}
+
+	return nil
+}
+
+func (a *App) cmdServiceLogs(stateDir string, tail int) error {
+	outPath := filepath.Join(stateDir, "gh-dispatch.out.log")
+	errPath := filepath.Join(stateDir, "gh-dispatch.err.log")
+
+	outText := readOptionalFile(outPath)
+	errText := readOptionalFile(errPath)
+
+	if outText == "" && errText == "" {
+		return fmt.Errorf("%w: no service log files found in %s", ErrNotFound, stateDir)
+	}
+
+	outText = tailLines(outText, tail)
+	errText = tailLines(errText, tail)
+
+	if a.JSON {
+		return a.emitJSON(map[string]any{
+			"ok":       true,
+			"out_path": outPath,
+			"err_path": errPath,
+			"stdout":   outText,
+			"stderr":   errText,
+		})
+	}
+
+	if outText != "" {
+		a.printf("=== %s ===\n%s", outPath, outText)
+	}
+
+	if errText != "" {
+		a.printf("=== %s ===\n%s", errPath, errText)
+	}
+
+	return nil
+}
+
+func readOptionalFile(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+
+	return string(b)
+}
+
+func tailLines(text string, n int) string {
+	if n <= 0 || text == "" {
+		return text
+	}
+
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) <= n {
+		return text
+	}
+
+	return strings.Join(lines[len(lines)-n:], "\n") + "\n"
+}
+
 func (a *App) cmdReviews(args []string) error {
 	fs := flag.NewFlagSet("reviews", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
@@ -505,8 +685,9 @@ func (a *App) cmdHistory(args []string) error {
 
 	for _, r := range runs {
 		a.printf(
-			"%s  [%s]  rule=%s  repo=%s  event=%s  harness=%s  resume=%q\n",
+			"%s  id=%s  [%s]  rule=%s  repo=%s  event=%s  harness=%s  resume=%q\n",
 			r.StartedAt.Format(time.RFC3339),
+			r.ID,
 			r.Status,
 			r.Rule,
 			r.Repo,

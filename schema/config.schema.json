@@ -117,6 +117,11 @@
             "type": "string",
             "description": "Optional git ref/branch to detach worktrees from (defaults to HEAD).",
             "examples": ["main", "master"]
+          },
+          "fetch_pr": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fetch and check out refs/pull/<N>/head into managed worktrees for pull_request events (falls back to base_branch if fetch fails)."
           }
         }
       }
@@ -348,6 +353,15 @@
           "minLength": 1,
           "description": "Path to a prompt template file, resolved relative to the config directory (mutually exclusive with prompt).",
           "examples": ["prompts/pr-review.md"]
+        },
+        "dedupe_by_sha": {
+          "type": "boolean",
+          "default": false,
+          "description": "Skip dispatching if this rule already ran (ok or running) for the same repo, PR/issue number, and head_sha."
+        },
+        "cooldown": {
+          "$ref": "#/definitions/duration",
+          "description": "Minimum duration between dispatches of this rule for the same repo and PR/issue number (e.g. 5m, 10m)."
         }
       }
     }

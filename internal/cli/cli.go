@@ -36,6 +36,8 @@ var (
 	ErrUsage = errors.New("usage error")
 	// ErrNotFound is returned when a referenced repo, harness, or rule does not exist.
 	ErrNotFound = errors.New("not found")
+	// errSilentExit indicates the command already printed its structured output and wants exit code 1.
+	errSilentExit = errors.New("command failed")
 )
 
 // App holds shared CLI configuration and output streams.
@@ -106,30 +108,35 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	if rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help" {
-		printRootUsage(stdout)
-
-		return exitOK
-	}
-
-	if rest[0] == "version" || rest[0] == "-v" || rest[0] == "--version" {
-		app.println(resolvedVersion())
-
+	if handled := handleMetaCommand(app, stdout, rest[0]); handled {
 		return exitOK
 	}
 
 	err := app.dispatch(rest[0], rest[1:])
-	if err == nil {
+	if err == nil || errors.Is(err, flag.ErrHelp) {
 		return exitOK
 	}
 
-	if errors.Is(err, flag.ErrHelp) {
-		return exitOK
+	if !errors.Is(err, errSilentExit) {
+		app.writeError(stdout, stderr, err)
 	}
-
-	app.writeError(stdout, stderr, err)
 
 	return exitError
+}
+
+func handleMetaCommand(app *App, stdout io.Writer, cmd string) bool {
+	switch cmd {
+	case "help", "-h", "--help":
+		printRootUsage(stdout)
+
+		return true
+	case "version", "-v", "--version":
+		app.println(resolvedVersion())
+
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *App) dispatch(sub string, subArgs []string) error {
@@ -146,8 +153,10 @@ func (a *App) dispatch(sub string, subArgs []string) error {
 		"poll":        a.cmdPoll,
 		"watch":       a.cmdWatch,
 		"status":      a.cmdStatus,
+		"doctor":      a.cmdDoctor,
 		"reviews":     a.cmdReviews,
 		"history":     a.cmdHistory,
+		"logs":        a.cmdLogs,
 		"service":     a.cmdService,
 	}
 
@@ -277,8 +286,10 @@ Execution & Operations:
   poll       Run a single poll pass across all watched repos
   watch      Run the foreground polling loop (SIGINT/SIGTERM to stop)
   status     Show config summary, last poll time, and user service status
+  doctor     Verify config, GitHub auth/rate-limit, harness binaries, repos, and service
   reviews    Show open reviewed PRs and report newly merged/closed PRs once
   history    Show recent dispatched agent runs and their resume commands
+  logs       Show saved output for a dispatched run (or --service for daemon logs)
   service    Install, uninstall, or inspect user background service (macOS launchd / Linux systemd --user)
 
 Environment:

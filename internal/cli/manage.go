@@ -148,6 +148,7 @@ func (a *App) cmdRepoAdd(args []string) error {
 	localPath := fs.String("path", "", "Local checkout path for this repository")
 	pollInterval := fs.String("poll-interval", "", "Per-repo poll interval override (e.g. 2m)")
 	baseBranch := fs.String("base-branch", "", "Default base ref for worktrees (e.g. main)")
+	fetchPR := fs.Bool("fetch-pr", true, "Fetch and check out PR head in managed worktrees")
 
 	pos, err := parseFlagsInterspersed(fs, args)
 	if err != nil {
@@ -156,7 +157,7 @@ func (a *App) cmdRepoAdd(args []string) error {
 
 	if len(pos) != 1 {
 		return fmt.Errorf(
-			"%w: usage: gh-dispatch repo add <owner/repo> [--path <dir>] [--poll-interval 60s] [--base-branch main]",
+			"%w: usage: gh-dispatch repo add <owner/repo> [--path <dir>] [--poll-interval 60s] [--base-branch main] [--fetch-pr=true]",
 			ErrUsage,
 		)
 	}
@@ -176,6 +177,7 @@ func (a *App) cmdRepoAdd(args []string) error {
 		Path:         *localPath,
 		PollInterval: dur,
 		BaseBranch:   *baseBranch,
+		FetchPR:      config.BoolPtr(*fetchPR),
 	}
 
 	if saveErr := a.saveAndValidate(cfg); saveErr != nil {
@@ -672,6 +674,56 @@ func (a *App) cmdRuleAdd(args []string) error {
 	return nil
 }
 
+type ruleFilterFlags struct {
+	ignoreDrafts *bool
+	ignoreBots   *bool
+	authorsInc   stringSlice
+	authorsExc   stringSlice
+	labelsInc    stringSlice
+	labelsExc    stringSlice
+	baseBranches stringSlice
+	branches     stringSlice
+	conclusions  stringSlice
+}
+
+func registerRuleFilterFlags(fs *flag.FlagSet) *ruleFilterFlags {
+	f := &ruleFilterFlags{
+		ignoreDrafts: fs.Bool("ignore-drafts", false, "Skip draft PRs and draft releases"),
+		ignoreBots:   fs.Bool("ignore-bots", false, "Skip events authored by bots"),
+		authorsInc:   nil,
+		authorsExc:   nil,
+		labelsInc:    nil,
+		labelsExc:    nil,
+		baseBranches: nil,
+		branches:     nil,
+		conclusions:  nil,
+	}
+
+	fs.Var(&f.authorsInc, "author-include", "Only match these authors")
+	fs.Var(&f.authorsExc, "author-exclude", "Exclude these authors")
+	fs.Var(&f.labelsInc, "label-include", "Only match items with any of these labels")
+	fs.Var(&f.labelsExc, "label-exclude", "Exclude items with any of these labels")
+	fs.Var(&f.baseBranches, "base-branch", "Only match PRs targeting these base branches")
+	fs.Var(&f.branches, "branch", "Only match events on these head branches")
+	fs.Var(&f.conclusions, "conclusion", "Only match workflow_run/review conclusions")
+
+	return f
+}
+
+func (f *ruleFilterFlags) toFilterConfig() config.FilterConfig {
+	return config.FilterConfig{
+		IgnoreDrafts:   *f.ignoreDrafts,
+		IgnoreBots:     *f.ignoreBots,
+		AuthorsInclude: f.authorsInc,
+		AuthorsExclude: f.authorsExc,
+		LabelsInclude:  f.labelsInc,
+		LabelsExclude:  f.labelsExc,
+		BaseBranches:   f.baseBranches,
+		Branches:       f.branches,
+		Conclusions:    f.conclusions,
+	}
+}
+
 func parseRuleAddFlags(
 	errOut interface{ Write([]byte) (int, error) },
 	args []string,
@@ -679,24 +731,19 @@ func parseRuleAddFlags(
 	fs := flag.NewFlagSet("rule add", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 
-	var repos, events, authorsInc, authorsExc, labelsInc, labelsExc, baseBranches, branches, conclusions stringSlice
+	var repos, events stringSlice
 
 	harnessName := fs.String("harness", "", "Harness profile name")
 	prompt := fs.String("prompt", "", "Inline Go template prompt")
 	promptFile := fs.String("prompt-file", "", "Prompt file path (relative to config-dir)")
-	ignoreDrafts := fs.Bool("ignore-drafts", false, "Skip draft PRs and draft releases")
-	ignoreBots := fs.Bool("ignore-bots", false, "Skip events authored by bots")
 	disabled := fs.Bool("disabled", false, "Create rule in disabled state")
+	dedupeBySHA := fs.Bool("dedupe-by-sha", false, "Skip if rule already ran for repo#number@sha")
+	cooldown := fs.String("cooldown", "", "Minimum duration between runs per repo#number (e.g. 5m)")
 
 	fs.Var(&repos, "repo", "Repeatable repo slug (owner/repo or *)")
 	fs.Var(&events, "event", "Repeatable event pattern")
-	fs.Var(&authorsInc, "author-include", "Only match these authors")
-	fs.Var(&authorsExc, "author-exclude", "Exclude these authors")
-	fs.Var(&labelsInc, "label-include", "Only match items with any of these labels")
-	fs.Var(&labelsExc, "label-exclude", "Exclude items with any of these labels")
-	fs.Var(&baseBranches, "base-branch", "Only match PRs targeting these base branches")
-	fs.Var(&branches, "branch", "Only match events on these head branches")
-	fs.Var(&conclusions, "conclusion", "Only match workflow_run/review conclusions")
+
+	ff := registerRuleFilterFlags(fs)
 
 	pos, err := parseFlagsInterspersed(fs, args)
 	if err != nil {
@@ -710,25 +757,22 @@ func parseRuleAddFlags(
 		)
 	}
 
+	cooldownDur, err := parseDurationFlag(*cooldown)
+	if err != nil {
+		return config.RuleConfig{}, err
+	}
+
 	return config.RuleConfig{
-		Name:       pos[0],
-		Enabled:    config.BoolPtr(!*disabled),
-		Repos:      repos,
-		Events:     events,
-		Harness:    *harnessName,
-		Prompt:     *prompt,
-		PromptFile: *promptFile,
-		Filters: config.FilterConfig{
-			IgnoreDrafts:   *ignoreDrafts,
-			IgnoreBots:     *ignoreBots,
-			AuthorsInclude: authorsInc,
-			AuthorsExclude: authorsExc,
-			LabelsInclude:  labelsInc,
-			LabelsExclude:  labelsExc,
-			BaseBranches:   baseBranches,
-			Branches:       branches,
-			Conclusions:    conclusions,
-		},
+		Name:        pos[0],
+		Enabled:     config.BoolPtr(!*disabled),
+		Repos:       repos,
+		Events:      events,
+		Harness:     *harnessName,
+		Prompt:      *prompt,
+		PromptFile:  *promptFile,
+		DedupeBySHA: *dedupeBySHA,
+		Cooldown:    cooldownDur,
+		Filters:     ff.toFilterConfig(),
 	}, nil
 }
 
