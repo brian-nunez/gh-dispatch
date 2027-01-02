@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/brian-nunez/gh-dispatch/internal/engine"
+	"github.com/brian-nunez/gh-dispatch/internal/harness"
 	"github.com/brian-nunez/gh-dispatch/internal/state"
 )
 
@@ -122,6 +123,48 @@ func TestBuildAndRenderStats(t *testing.T) {
 	for _, want := range []string{"gh-dispatch stats", "claude-review", "codex-default", "6.5k", "$0.1500", "APPROVE=1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected stats output to contain %q, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestRenderStatsEmptyRunsWithT3Usage(t *testing.T) {
+	t.Parallel()
+
+	emptyReport := engine.StatsReport{
+		Window: "all",
+		T3Usage: &harness.T3UsageSummary{
+			SinceDay:        "2027-01-02",
+			UntilDay:        "2027-01-02",
+			TotalTokens:     2500,
+			CachedTokens:    1000,
+			OutputTokens:    200,
+			ReasoningTokens: 50,
+			CostUSD:         1.50,
+			CacheSavingsUSD: 3.00,
+			Buckets: []harness.T3UsageBucket{
+				{
+					Day:                 "2027-01-02",
+					Provider:            "antigravity",
+					Model:               "gemini-4-neon",
+					UncachedInputTokens: 1250,
+					CachedInputTokens:   1000,
+					OutputTokens:        200,
+					ReasoningTokens:     50,
+					TotalTokens:         2500,
+					CostUSD:             1.50,
+					Sessions:            2,
+				},
+			},
+		},
+	}
+
+	var emptyBuf bytes.Buffer
+	engine.RenderStats(&emptyBuf, emptyReport)
+
+	emptyOut := emptyBuf.String()
+	for _, want := range []string{"No matching runs recorded.", "T3 Code Local Usage", "out: 250", "gemini-4-neon"} {
+		if !strings.Contains(emptyOut, want) {
+			t.Fatalf("expected empty stats with T3Usage to contain %q, got:\n%s", want, emptyOut)
 		}
 	}
 }
